@@ -1,0 +1,205 @@
+// 对方发来的文件（txt / md / pdf / docx）：服务器取出文字存进数据库，她像读网页一样一段一段地读。
+// 只存文字，不存原文件。
+'use strict';
+
+const path = require('path');
+const zlib = require('zlib');
+
+const MAX_BYTES = 8 * 1024 * 1024; // 一个文件最多 8MB
+const MAX_CHARS = 300000; // 取出的文字最多留这么多
+const PART_CHARS = 60000; // 每个数据库文档存这么多字（中文约 180KB，远低于单文档上限）
+const KINDS = { '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.pdf': 'pdf', '.docx': 'docx' };
+
+/** 文本文件：先按 UTF-8 读，读出乱码再按 GB18030（国内 Windows 记事本常用）读。 */
+function decodeText(buffer) {
+  let text = new TextDecoder('utf-8').decode(buffer);
+  if (text.includes('�')) {
+    try {
+      const gb = new TextDecoder('gb18030').decode(buffer);
+      if ((gb.match(/�/g) || []).length < (text.match(/�/g) || []).length) text = gb;
+    } catch { /* 没有 GB18030 解码器就按 UTF-8 */ }
+  }
+  return text.replace(/^﻿/, '');
+}
+
+/** 从 zip 里取出一个文件（docx 就是 zip）。只认 stored 和 deflate。 */
+function unzipEntry(buffer, wanted) {
+  let eocd = -1;
+  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
+    if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error('不是有效的 docx 文件');
+  const count = buffer.readUInt16LE(eocd + 10);
+  let p = buffer.readUInt32LE(eocd + 16);
+  for (let n = 0; n < count && p + 46 <= buffer.length; n++) {
+    if (buffer.readUInt32LE(p) !== 0x02014b50) break;
+    const method = buffer.readUInt16LE(p + 10);
+    const size = buffer.readUInt32LE(p + 20);
+    const nameLen = buffer.readUInt16LE(p + 28);
+    const extraLen = buffer.readUInt16LE(p + 30);
+    const commentLen = buffer.readUInt16LE(p + 32);
+    const local = buffer.readUInt32LE(p + 42);
+    const name = buffer.toString('utf8', p + 46, p + 46 + nameLen);
+    p += 46 + nameLen + extraLen + commentLen;
+    if (name !== wanted) continue;
+    if (buffer.readUInt32LE(local) !== 0x04034b50) throw new Error('docx 文件损坏');
+    const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+    const data = buffer.subarray(start, start + size);
+    if (method === 0) return data;
+    if (method === 8) return zlib.inflateRawSync(data, { maxOutputLength: 64 * 1024 * 1024 });
+    throw new Error('docx 用了不认识的压缩方式');
+  }
+  throw new Error('docx 里没有正文');
+}
+
+const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
+function docxText(buffer) {
+  const xml = unzipEntry(buffer, 'word/document.xml').toString('utf8');
+  return xml
+    .replace(/<w:tab\/>/g, '\t')
+    .replace(/<w:(?:br|cr)\b[^>]*\/>/g, '\n')
+    .replace(/<\/w:p>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : XML_ENTITIES[e] ?? m));
+}
+
+let pdfjs = null;
+async function pdfText(buffer, pdfRoot) {
+  if (!pdfjs) {
+    try {
+      const entry = require.resolve('pdfjs-dist/legacy/build/pdf.mjs', { paths: [pdfRoot] });
+      pdfjs = await import(require('url').pathToFileURL(entry).href);
+    } catch { throw new Error('服务器还没装读 PDF 的组件（tools/files 里要先 npm ci）'); }
+  }
+  const doc = await pdfjs.getDocument({ data: new Uint8Array(buffer), isEvalSupported: false, useSystemFonts: false, disableFontFace: true, verbosity: 0 }).promise;
+  const pages = [];
+  let chars = 0;
+  try {
+    for (let i = 1; i <= doc.numPages && chars < MAX_CHARS; i++) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      let line = '';
+      const lines = [];
+      for (const item of content.items) {
+        line += item.str || '';
+        if (item.hasEOL) { lines.push(line); line = ''; }
+      }
+      if (line) lines.push(line);
+      const text = lines.join('\n').trim();
+      pages.push(text);
+      chars += text.length;
+      page.cleanup();
+    }
+  } finally { await doc.destroy(); }
+  const text = pages.join('\n\n');
+  if (!text.trim()) throw new Error('这个 PDF 里没有可以取出的文字（可能是扫描件，只有图片）');
+  return text;
+}
+
+/** 取出文件里的文字。 */
+async function extract(buffer, name, { pdfRoot } = {}) {
+  const kind = KINDS[path.extname(String(name || '')).toLowerCase()];
+  if (!kind) throw new Error('只能读 txt、md、pdf、docx 文件');
+  if (buffer.length > MAX_BYTES) throw new Error('文件太大了，最多 8MB');
+  const raw = kind === 'pdf' ? await pdfText(buffer, pdfRoot) : kind === 'docx' ? docxText(buffer) : decodeText(buffer);
+  const text = raw.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  if (!text) throw new Error('文件里没有文字');
+  return { kind, text: text.slice(0, MAX_CHARS), cut: text.length > MAX_CHARS, total: text.length };
+}
+
+// 上传的文件不在她自己的进程里解析（她的进程拿着数据库密钥），而是交给一个用完就退出的沙盒进程：
+// 干净的环境变量、Node 权限模型（只读自己的代码和 PDF 组件，不能写文件、开子进程、加载原生模块）、限内存、限时间。
+const SANDBOX = { timeoutMs: 60e3, heapMb: 256, outBytes: 4 * 1024 * 1024 };
+const PERMISSION_FLAG = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission'
+  : process.allowedNodeEnvironmentFlags.has('--experimental-permission') ? '--experimental-permission' : null;
+
+function extractSandboxed(buffer, name, { pdfRoot } = {}) {
+  const kind = KINDS[path.extname(String(name || '')).toLowerCase()];
+  if (!kind) return Promise.reject(new Error('只能读 txt、md、pdf、docx 文件'));
+  if (buffer.length > MAX_BYTES) return Promise.reject(new Error('文件太大了，最多 8MB'));
+  const { spawn } = require('child_process');
+  const worker = path.join(__dirname, 'extract-worker.js');
+  const args = [`--max-old-space-size=${SANDBOX.heapMb}`];
+  if (PERMISSION_FLAG) {
+    args.push(PERMISSION_FLAG, `--allow-fs-read=${__dirname}`);
+    if (pdfRoot) args.push(`--allow-fs-read=${path.resolve(pdfRoot)}`);
+  }
+  args.push(worker, path.basename(String(name)), pdfRoot ? path.resolve(pdfRoot) : '');
+  const env = process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows' } : {};
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, args, { env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const out = [];
+    let size = 0;
+    let err = '';
+    let done = false;
+    const finish = (fn, value) => { if (done) return; done = true; clearTimeout(timer); fn(value); };
+    const timer = setTimeout(() => { child.kill('SIGKILL'); finish(reject, new Error('读这个文件太久了，放弃了')); }, SANDBOX.timeoutMs);
+    child.stdout.on('data', (c) => {
+      size += c.length;
+      if (size > SANDBOX.outBytes) { child.kill('SIGKILL'); finish(reject, new Error('文件取出的内容太多了')); return; }
+      out.push(c);
+    });
+    child.stderr.on('data', (c) => { if (err.length < 2000) err += c; });
+    child.on('error', (e) => finish(reject, e));
+    child.on('close', (code) => {
+      let result = null;
+      try { result = JSON.parse(Buffer.concat(out).toString('utf8')); } catch { /* 下面按失败处理 */ }
+      if (result && result.ok) { delete result.ok; finish(resolve, result); return; }
+      if (result && result.error) { finish(reject, new Error(result.error)); return; }
+      if (err) console.warn(`[文件] 读文件的进程异常退出（${code}）：${err.trim().slice(0, 300)}`);
+      finish(reject, new Error('这个文件读不了（读文件的进程出错退出了）'));
+    });
+    child.stdin.on('error', () => {});
+    child.stdin.end(buffer);
+  });
+}
+
+/** 她的文件：元信息 file.<id>，文字分段 filetext.<id>.<n>，都在她的 state 集合里。 */
+async function createFiles({ db, collection, pdfRoot }) {
+  const metas = new Map();
+  for (const row of await db.list(collection, { prefix: 'file.' })) if (row.data && row.data.id) metas.set(row.data.id, row.data);
+  let next = Math.max(0, ...[...metas.keys()].map((id) => Number(id.slice(5)) || 0)) + 1;
+  const cache = new Map(); // id -> 全文（最近读过的几个）
+
+  function find(id) {
+    const meta = metas.get(String(id));
+    if (!meta) throw new Error(`没有文件 ${id}`);
+    return meta;
+  }
+  async function save(buffer, name) {
+    const cleanName = path.basename(String(name || '文件')).replace(/[\u0000-\u001f]/g, '').slice(0, 120) || '文件';
+    const { kind, text, cut, total } = await extractSandboxed(buffer, cleanName, { pdfRoot });
+    const id = `file-${next++}`;
+    const parts = Math.ceil(text.length / PART_CHARS);
+    for (let i = 0; i < parts; i++) await db.put(collection, `filetext.${id}.${i}`, { text: text.slice(i * PART_CHARS, (i + 1) * PART_CHARS) });
+    const meta = { id, name: cleanName, kind, size: buffer.length, chars: text.length, total, cut, parts, at: Date.now() };
+    await db.put(collection, `file.${id}`, meta);
+    metas.set(id, meta);
+    cache.set(id, text);
+    return meta;
+  }
+  async function textOf(id) {
+    const meta = find(id);
+    if (cache.has(id)) return cache.get(id);
+    const parts = [];
+    for (let i = 0; i < meta.parts; i++) {
+      const row = await db.get(collection, `filetext.${id}.${i}`);
+      parts.push(row && row.data ? row.data.text : '');
+    }
+    const text = parts.join('');
+    cache.set(id, text);
+    while (cache.size > 4) cache.delete(cache.keys().next().value);
+    return text;
+  }
+  /** 从第 from 个字起读一段。 */
+  async function read(id, from = 0, length = 6000) {
+    const meta = find(id);
+    const text = await textOf(meta.id);
+    const start = Math.max(0, Math.min(text.length, Math.floor(Number(from) || 0)));
+    const end = Math.min(text.length, start + Math.max(500, Math.min(12000, Math.floor(Number(length) || 6000))));
+    return { id: meta.id, name: meta.name, from: start, to: end, total: text.length, text: text.slice(start, end), ...(end < text.length ? { more: `后面还有，接着读用 from=${end}` } : { end: true }), ...(meta.cut && end >= text.length ? { note: `原文有 ${meta.total} 字，只留了前 ${meta.chars} 字` } : {}) };
+  }
+  return { find, save, read, list: () => [...metas.values()] };
+}
+
+module.exports = { createFiles, extract, extractSandboxed, MAX_BYTES };
