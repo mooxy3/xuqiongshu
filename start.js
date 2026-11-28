@@ -1,0 +1,361 @@
+#!/usr/bin/env node
+// 本机版：一键启动。起每个没暂停的她 → 开一个本机网页入口，打开浏览器。
+// 用法：node start.js [--no-open] [--port 7788] [--data ./data]
+// 数据都在 data/ 里（store.sqlite 和她们的文件）。备份就是关掉后复制整个 data/ 文件夹。
+//
+// 网页入口：
+//   /hub/*      会话列表：新开一个她、切换、暂停、继续、改名、删除（页面上“会话”用的就是这几个）
+//   其余请求    转给这台浏览器正在看的那个她（记在 cookie gm_ai 里）
+// 每个她是一个 server.js 进程，记忆各自分开，API 设置默认大家共用一份。
+'use strict';
+
+const fs = require('node:fs');
+const net = require('node:net');
+const http = require('node:http');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { spawn, execFile } = require('node:child_process');
+
+const ROOT = __dirname;
+const args = process.argv.slice(2);
+const argOf = (name, fallback) => {
+  const i = args.indexOf(name);
+  if (i >= 0 && args[i + 1]) return args[i + 1];
+  const eq = args.find((a) => a.startsWith(`${name}=`));
+  return eq ? eq.slice(name.length + 1) : fallback;
+};
+function fail(message) { console.error(`\n✖ ${message}\n`); process.exit(1); }
+
+// 存储用 Node 自带的 SQLite，需要 Node 22.13 以上
+const [major, minor] = process.versions.node.split('.').map(Number);
+if (major < 22 || (major === 22 && minor < 13)) fail(`需要 Node.js 22.13 或更高版本（推荐 24），现在是 ${process.versions.node}。到 https://nodejs.org 下载安装后再试。`);
+
+const DATA = path.resolve(argOf('--data', process.env.GM_HOME || path.join(ROOT, 'data')));
+const WANT_PORT = Number(argOf('--port', process.env.PORT || 7788));
+const OPEN = !args.includes('--no-open');
+const MAX_AIS = Math.max(1, Number(process.env.GM_MAX_AIS) || 5);
+const MAIN = 'local';
+const AI_COOKIE = 'gm_ai';
+const PAUSED_PAGE = fs.readFileSync(path.join(ROOT, 'local', 'paused.html'));
+for (const dir of ['app', 'logs']) fs.mkdirSync(path.join(DATA, dir), { recursive: true });
+// 所有她的记忆、聊天和设置都在这一个文件里（几个她各用各的集合）
+const STORE = path.join(DATA, 'store.sqlite');
+const HUB_TOKEN = crypto.randomBytes(24).toString('hex'); // 请她存好再退出用
+
+function freePort(start, host = '127.0.0.1') {
+  return new Promise((resolve, reject) => {
+    const tryPort = (port) => {
+      if (port > start + 50) return reject(new Error('找不到空闲端口'));
+      const srv = net.createServer();
+      srv.once('error', () => tryPort(port + 1));
+      srv.listen(port, host, () => srv.close(() => resolve(port)));
+    };
+    tryPort(start);
+  });
+}
+function openBrowser(url) {
+  const cmd = process.platform === 'win32' ? ['cmd', ['/c', 'start', '""', url]]
+    : process.platform === 'darwin' ? ['open', [url]] : ['xdg-open', [url]];
+  execFile(cmd[0], cmd[1], { windowsHide: true }, () => { /* 打不开就让用户自己点 */ });
+}
+const pipeName = (name) => (process.platform === 'win32' ? `\\\\.\\pipe\\gm-${process.pid}-${name}` : path.join(DATA, `.${name}.sock`));
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+
+// ---------- 进程 ----------
+let stopping = false;
+let sight = null;
+let client = null;
+const minds = new Map(); // id -> { proc, socket, ready, fails, timer, stopping }
+
+function dataDirOf(id) { return path.join(DATA, id === MAIN ? 'app' : `app-${id}`); }
+
+function launch(id, m) {
+  m.ready = new Promise((resolve, reject) => {
+    const dir = dataDirOf(id);
+    fs.mkdirSync(dir, { recursive: true });
+    const socket = pipeName(id);
+    if (process.platform !== 'win32') try { fs.unlinkSync(socket); } catch { /* 没有旧的 */ }
+    const log = fs.openSync(path.join(DATA, 'logs', `${id}.log`), 'a');
+    const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', path.join(ROOT, 'server.js')], {
+      cwd: ROOT,
+      stdio: ['ignore', 'pipe', log],
+      windowsHide: true,
+      env: {
+        ...process.env,
+        GM_ACCOUNT_ID: id,
+        MEMORY_DATA_DIR: dir,
+        MEMORY_SHARED_CONFIG: '1', // API 设置默认大家共用
+        MEMORY_VOICES_ROOT: DATA, // 下载的本地声音大家共用（data/voices）
+        MIND_SOCKET: socket,
+        GM_STORE: STORE,
+        HUB_TOKEN,
+        ...(sight ? { VISION_SOCKET: sight.socket } : {}),
+      },
+    });
+    fs.closeSync(log);
+    m.proc = proc;
+    let buf = '';
+    const timer = setTimeout(() => { reject(new Error('她醒得太慢了，稍后再试')); proc.kill(); }, 120e3);
+    proc.stdout.on('data', (chunk) => {
+      fs.appendFile(path.join(DATA, 'logs', `${id}.log`), chunk, () => {});
+      if (m.socket) return;
+      buf += chunk;
+      if (buf.includes('MIND_SOCKET_READY')) { clearTimeout(timer); m.socket = socket; m.fails = 0; resolve(socket); }
+    });
+    proc.once('exit', (code) => {
+      clearTimeout(timer);
+      m.proc = null; m.socket = '';
+      reject(new Error('她的进程没起来，看 data/logs 里的日志'));
+      if (m.stopping || stopping) return;
+      // 意外退出：越常挂等得越久，最多一分钟
+      m.fails += 1;
+      const wait = Math.min(60e3, 1000 * 2 ** Math.min(m.fails, 6));
+      console.warn(`[${id}] 退出了（${code}），${Math.round(wait / 1000)} 秒后重新叫醒。日志：data/logs/${id}.log`);
+      m.timer = setTimeout(() => launch(id, m), wait);
+    });
+  });
+  m.ready.catch(() => {});
+  return m.ready;
+}
+function ensure(id) {
+  let m = minds.get(id);
+  if (!m) { m = { proc: null, socket: '', ready: null, fails: 0, timer: null, stopping: false }; minds.set(id, m); launch(id, m); }
+  return m.socket ? Promise.resolve(m.socket) : m.ready;
+}
+/** 直接对某个她发一个请求。 */
+function askMind(socketPath, method, pathname, body, extraHeaders = {}) {
+  return new Promise((resolve, reject) => {
+    const data = body === undefined ? null : Buffer.from(JSON.stringify(body));
+    const r = http.request({ socketPath, path: pathname, method, headers: { host: 'localhost', ...extraHeaders, ...(data ? { 'content-type': 'application/json', 'content-length': data.length } : {}) } }, (res) => { res.resume(); res.on('end', resolve); });
+    r.on('error', reject);
+    r.end(data || undefined);
+  });
+}
+/** 请她存好记忆再退出（Windows 上直接 kill 是掐掉，存不了）。 */
+async function stopMind(id) {
+  const m = minds.get(id);
+  if (!m) return;
+  m.stopping = true;
+  clearTimeout(m.timer);
+  minds.delete(id);
+  const proc = m.proc;
+  if (!proc || proc.exitCode !== null) return;
+  await new Promise((resolve) => {
+    const hard = setTimeout(() => { try { proc.kill('SIGKILL'); } catch { /* 已经退了 */ } resolve(); }, 10000);
+    proc.once('exit', () => { clearTimeout(hard); resolve(); });
+    if (m.socket) askMind(m.socket, 'POST', '/api/hub/quit', {}, { 'x-hub-token': HUB_TOKEN }).catch(() => proc.kill('SIGTERM'));
+    else proc.kill('SIGTERM');
+  });
+}
+
+// ---------- 会话名单（存在 store.sqlite 里） ----------
+const ROSTER = { collection: 'gm_local_hub', id: 'ais' };
+let rosterLock = Promise.resolve();
+const locked = (work) => { const next = rosterLock.then(work, work); rosterLock = next.catch(() => {}); return next; };
+async function roster() {
+  const doc = await client.get(ROSTER.collection, ROSTER.id);
+  if (doc && Array.isArray(doc.data?.list)) return doc.data;
+  return { next: 2, list: [{ id: MAIN, name: '', createdAt: Date.now(), paused: false }] };
+}
+const saveRoster = (r) => client.put(ROSTER.collection, ROSTER.id, r);
+const live = (r) => r.list.filter((a) => !a.deleted);
+const cleanName = (name) => String(name || '').replace(/\s+/g, ' ').trim().slice(0, 20);
+function findAi(r, id) {
+  const ai = live(r).find((a) => a.id === String(id || ''));
+  if (!ai) throw httpError(404, '没有这个会话');
+  return ai;
+}
+/** 这台浏览器现在看的是哪个她：优先没暂停的；全都暂停了就是想看的那个（或最早的那个）。 */
+async function pick(wanted) {
+  const ais = live(await roster());
+  const ai = ais.find((a) => a.id === wanted && !a.paused) || ais.find((a) => !a.paused) || ais.find((a) => a.id === wanted) || ais[0];
+  return { id: ai.id, paused: !!ai.paused };
+}
+async function sessions(wanted) {
+  const r = await roster();
+  const current = (await pick(wanted)).id;
+  return { sessions: live(r).map((a) => ({ id: a.id, name: a.name, createdAt: a.createdAt, paused: !!a.paused, current: a.id === current, main: a.id === MAIN })) };
+}
+
+const HUB = {
+  'GET /hub/sessions': (body, ctx) => sessions(ctx.wanted),
+  'POST /hub/sessions': (body, ctx) => locked(async () => {
+    const r = await roster();
+    if (live(r).length >= MAX_AIS) throw httpError(400, `最多 ${MAX_AIS} 个（可以用环境变量 GM_MAX_AIS 调）`);
+    const id = `${MAIN}a${r.next}`;
+    r.next += 1;
+    const name = cleanName(body.name);
+    r.list.push({ id, name, createdAt: Date.now(), paused: false });
+    await saveRoster(r);
+    ctx.setCookie(id);
+    const socket = await ensure(id);
+    if (name) await askMind(socket, 'POST', '/api/ui', { name }).catch(() => {});
+    return sessions(id);
+  }),
+  'POST /hub/switch': async (body, ctx) => {
+    const ai = findAi(await roster(), body.id);
+    if (ai.paused) throw httpError(400, '这个会话暂停着，先点 ▶ 继续');
+    ctx.setCookie(ai.id);
+    ensure(ai.id).catch(() => {});
+    return sessions(ai.id);
+  },
+  'POST /hub/pause': (body, ctx) => locked(async () => {
+    const r = await roster();
+    const ai = findAi(r, body.id);
+    ai.paused = true;
+    await saveRoster(r);
+    await stopMind(ai.id);
+    return sessions(ctx.wanted);
+  }),
+  'POST /hub/resume': (body, ctx) => locked(async () => {
+    const r = await roster();
+    const ai = findAi(r, body.id);
+    ai.paused = false;
+    await saveRoster(r);
+    ensure(ai.id).catch(() => {});
+    return sessions(ctx.wanted);
+  }),
+  'POST /hub/rename': (body, ctx) => locked(async () => {
+    const r = await roster();
+    findAi(r, body.id).name = cleanName(body.name);
+    await saveRoster(r);
+    return sessions(ctx.wanted);
+  }),
+  // 删除：她停下、从名单里拿掉；记忆留在数据库里不抹掉
+  'POST /hub/delete': (body, ctx) => locked(async () => {
+    const r = await roster();
+    const ai = findAi(r, body.id);
+    if (ai.id === MAIN) throw httpError(400, '最早的那个不能删');
+    ai.deleted = Date.now();
+    await saveRoster(r);
+    await stopMind(ai.id);
+    return sessions(ctx.wanted);
+  }),
+};
+
+// ---------- 网页入口 ----------
+// 防止别的网站通过浏览器调用本机服务：只认 localhost / 127.0.0.1，跨站来源一律拒绝
+function allowed(req) {
+  const host = String(req.headers.host || '').replace(/:\d+$/, '');
+  if (!['localhost', '127.0.0.1'].includes(host)) return false;
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}`) return false;
+  return req.method === 'GET' || req.method === 'HEAD' || String(req.headers['content-type'] || '').startsWith('application/json');
+}
+const cookieOf = (req) => (String(req.headers.cookie || '').match(new RegExp(`(?:^|;\\s*)${AI_COOKIE}=([\\w]+)`)) || [])[1] || '';
+function sendJSON(res, status, value, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers });
+  res.end(JSON.stringify(value));
+}
+function readJSON(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', (c) => { raw += c; if (raw.length > 1e5) req.destroy(); });
+    req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch { reject(httpError(400, '请求不是合法 JSON')); } });
+    req.on('error', reject);
+  });
+}
+function forward(socketPath, req, res) {
+  const headers = { ...req.headers, host: 'localhost' };
+  for (const k of ['origin', 'referer', 'cookie', 'connection']) delete headers[k];
+  const upstream = http.request({ socketPath, path: req.url, method: req.method, headers }, (up) => {
+    const out = { ...up.headers };
+    delete out.connection; delete out['transfer-encoding'];
+    res.writeHead(up.statusCode, out);
+    up.pipe(res);
+  });
+  upstream.on('error', (err) => { if (!res.headersSent) sendJSON(res, 502, { error: `她暂时没回应：${err.message}` }); else res.destroy(); });
+  res.on('close', () => { if (!res.writableEnded) upstream.destroy(); });
+  req.pipe(upstream);
+}
+
+const server = http.createServer(async (req, res) => {
+  try {
+    if (!allowed(req)) return sendJSON(res, 403, { error: '禁止访问' });
+    const url = new URL(req.url, 'http://localhost');
+    const wanted = cookieOf(req);
+    const hub = HUB[`${req.method} ${url.pathname}`];
+    if (hub) {
+      const ctx = {
+        wanted,
+        cookie: null,
+        setCookie(id) { this.cookie = `${AI_COOKIE}=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${400 * 86400}`; },
+      };
+      const value = await hub(req.method === 'POST' ? await readJSON(req) : {}, ctx);
+      return sendJSON(res, 200, value, ctx.cookie ? { 'set-cookie': ctx.cookie } : {});
+    }
+    const p = await pick(wanted);
+    if (p.paused) {
+      if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }); return res.end(PAUSED_PAGE); }
+      if (!url.pathname.startsWith('/api/')) return forwardStatic(req, res, url);
+      return sendJSON(res, 409, { error: '她暂停着，先在首页点继续' });
+    }
+    return forward(await ensure(p.id), req, res);
+  } catch (err) {
+    if (!res.headersSent) sendJSON(res, err.status || 500, { error: err.message });
+  }
+  return undefined;
+});
+// 全都暂停时，暂停页也要用到样式和字体：直接从 public/ 给
+function forwardStatic(req, res, url) {
+  const PUBLIC = path.join(ROOT, 'public');
+  const file = path.join(PUBLIC, decodeURIComponent(url.pathname));
+  if (!file.startsWith(PUBLIC + path.sep)) return sendJSON(res, 403, { error: '禁止访问' });
+  const TYPES = { '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml' };
+  fs.readFile(file, (err, data) => {
+    if (err) return sendJSON(res, 404, { error: '没有这个文件' });
+    res.writeHead(200, { 'content-type': TYPES[path.extname(file)] || 'application/octet-stream' });
+    return res.end(data);
+  });
+  return undefined;
+}
+
+// ---------- 启停 ----------
+async function stopAll(code = 0) {
+  if (stopping) return;
+  stopping = true;
+  console.log('\n正在保存并关闭……');
+  server.close();
+  await Promise.all([...minds.keys()].map((id) => stopMind(id)));
+  if (sight && sight.proc.exitCode === null) sight.proc.kill('SIGTERM');
+  setTimeout(() => process.exit(code), 500);
+}
+process.on('SIGINT', () => stopAll(0));
+process.on('SIGTERM', () => stopAll(0));
+process.on('SIGHUP', () => stopAll(0)); // Windows：直接关掉命令行窗口
+
+(async () => {
+  const { openStore } = require('./src/local-store');
+  try { client = openStore(STORE); } catch (err) { fail(`打不开 ${STORE}：${err.message}`); }
+
+  // 本机看图：装过 setup.js 的模型才开（关掉：VISION_LOCAL=0）。所有她共用一个
+  const hasVision = fs.existsSync(path.join(ROOT, 'tools', 'vision', 'models', 'ppocr', 'ch_PP-OCRv4_rec_infer.onnx'))
+    && fs.existsSync(path.join(ROOT, 'tools', 'embed', 'node_modules', '@huggingface', 'transformers'));
+  if (hasVision && process.env.VISION_LOCAL !== '0') {
+    const socket = pipeName('sight');
+    if (process.platform !== 'win32') try { fs.unlinkSync(socket); } catch { /* 没有旧的 */ }
+    const log = fs.openSync(path.join(DATA, 'logs', 'vision.log'), 'a');
+    // 看图服务只解码图片，不需要任何密钥
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/(KEY|TOKEN|SECRET|PASSWORD)/i.test(k)));
+    const proc = spawn(process.execPath, [path.join(ROOT, 'src', 'sight-service.js')], {
+      cwd: ROOT, env: { ...env, VISION_SOCKET: socket, GM_EXIT_WITH_PID: String(process.pid) }, stdio: ['ignore', log, log], windowsHide: true,
+    });
+    fs.closeSync(log);
+    sight = { proc, socket };
+  }
+
+  // 她们按真实时间过日子：一开机就把没暂停的都叫起来
+  const r = await roster();
+  if (!(await client.get(ROSTER.collection, ROSTER.id))) await saveRoster(r);
+  const awake = live(r).filter((a) => !a.paused).map((a) => a.id);
+  await Promise.allSettled(awake.map((id) => ensure(id)));
+
+  const port = await freePort(WANT_PORT);
+  server.listen(port, '127.0.0.1', () => {
+    const url = `http://localhost:${port}`;
+    console.log(`\n✔ 虚穹枢已启动：${url}`);
+    console.log(`  醒着的：${awake.length} 个她。第一次用请在页面里打开「设置 → API」填你自己的模型。`);
+    console.log('  关闭：在这个窗口按 Ctrl+C（会先把记忆存好）。日志在 data/logs/。\n');
+    if (OPEN) openBrowser(url);
+  });
+})().catch((err) => { console.error(err); stopAll(1); });
