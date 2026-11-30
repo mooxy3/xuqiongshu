@@ -4,8 +4,12 @@
 'use strict';
 
 const SKILLS = [
-  { id: 'web', name: '上网查', desc: '搜索、读网页', tools: ['web_search', 'read_page'] },
+  { id: 'web', name: '上网查', desc: '搜索、读网页', tools: ['web_search', 'deep_search', 'read_page'] },
   { id: 'browse', name: '逛网页', desc: '像人一样翻、点、打字，给网页拍照', tools: ['browse', 'page_screenshot'] },
+  { id: 'library', name: '资料库', desc: '在你发来过的所有文件里找相关的段落', tools: ['library'] },
+  { id: 'code', name: '跑代码', desc: '写一段 JavaScript 在沙盒里算东西、处理表格（不能联网、碰不到电脑上的文件）', tools: ['run_code'] },
+  { id: 'makeFile', name: '交文件', desc: '做成 Word、Excel、PPT、PDF 给你下载', tools: ['make_file'] },
+  { id: 'schedule', name: '定时', desc: '答应你的事定好时间，到点了去做、主动告诉你', tools: ['schedule'] },
   { id: 'images', name: '找图看图', desc: '搜图片来看', tools: ['image_search', 'view_image'] },
   { id: 'lookAgain', name: '再看一眼图片', desc: '翻出以前见过的图重新看', tools: ['look_at'] },
   { id: 'screen', name: '看你的屏幕', desc: '截你的屏幕来看（只在对话时）', tools: ['screenshot'], local: true },

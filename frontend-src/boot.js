@@ -16,6 +16,7 @@
   const logoSvg = curtain.querySelector('.logo');
   const title = (curtain.querySelector('b') || {}).textContent || '';
   curtain.classList.add('pix');
+  setTimeout(() => curtain.classList.add('off'), 12000); // 保险：后面不管哪里出错，12 秒后也一定收掉开场、露出界面
   curtain.prepend(canvas);
 
   const BG = '#050505', OFF = '#161616', ON = '#F2F2F2', DIM = '#6E6E6E';
@@ -24,7 +25,9 @@
   const MONO = '"Cascadia Mono", Consolas, ui-monospace, monospace';
   const CN = getComputedStyle(document.documentElement).getPropertyValue('--cn') || 'sans-serif';
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const W = innerWidth, H = innerHeight;
+  // 页面在后台打开时 innerWidth 可能是 0：退到屏幕大小，画布不能是 0
+  const W = innerWidth || document.documentElement.clientWidth || screen.width || 1280;
+  const H = innerHeight || document.documentElement.clientHeight || screen.height || 800;
   canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr);
   const C = Math.max(4, Math.min(9, Math.round(Math.min(W, H) / 120))) * dpr; // 一颗灯多大（设备像素）
   const cols = Math.ceil(canvas.width / C), rows = Math.ceil(canvas.height / C);
@@ -171,9 +174,25 @@
     vg.addColorStop(0, 'rgba(0,0,0,0)'); vg.addColorStop(1, 'rgba(0,0,0,.7)');
     b.fillStyle = vg; b.fillRect(0, 0, base.width, base.height);
   }
-  const glow = document.createElement('canvas'); glow.width = canvas.width; glow.height = canvas.height;
-  const gl = glow.getContext('2d');
-  const canBlur = 'filter' in g;
+  // 亮着的灯：每种颜色、亮度先画成一个小图，之后每帧直接贴（比每颗灯画三根竖条快得多）
+  const sprites = new Map();
+  function sprite(color, a) {
+    const key = `${color}|${Math.round(a * 20)}`;
+    let s = sprites.get(key);
+    if (!s) {
+      s = document.createElement('canvas'); s.width = Math.ceil(C); s.height = Math.ceil(C);
+      lamp(s.getContext('2d'), 0, 0, color, Math.round(a * 20) / 20);
+      sprites.set(key, s);
+    }
+    return s;
+  }
+  // 辉光：在 1/4 大小的画布上画、在小画布里模糊，再放大贴回去（模糊整屏大图是最费的一步）
+  const Q = 4;
+  const small = () => { const c = document.createElement('canvas'); c.width = Math.ceil(canvas.width / Q); c.height = Math.ceil(canvas.height / Q); return c; };
+  const glow = small(), gl = glow.getContext('2d');
+  const glowA = small(), gA = glowA.getContext('2d');
+  const glowB = small(), gB = glowB.getContext('2d');
+  const canBlur = 'filter' in gA;
   const ease = (k) => (k <= 0 ? 0 : k >= 1 ? 1 : 1 - (1 - k) ** 3);
   const barColor = (k) => (k < 0.5 ? RED : k < 0.8 ? AMBER : GREEN);
 
@@ -182,9 +201,21 @@
   const once = (key, fn) => { if (!fired.has(key)) { fired.add(key); fn(); } };
   let lastBlip = 0, typedBefore = 0;
 
+  // 时间按帧累加，一帧最多算 1/20 秒：页面忙着加载、卡了一下时动画停在那儿等，而不是直接跳到后面
+  // 真的卡太久（超过 9 秒），就直接收尾，不让开场挡着
   const t0 = performance.now();
+  let t = 0, last = t0, ended = false;
+  function finish() {
+    if (ended) return;
+    ended = true;
+    once('off', SND.off);
+    curtain.classList.add('off'); // 关机收线的动画由 CSS 放（0.5 秒），界面跟着出来
+  }
   function frame(now) {
-    const t = (now - t0) / 1000;
+    t += Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    if ((now - t0) / 1000 > 9) t = Math.max(t, END);
+    if (t >= END - 0.5) finish();
     if (t > END || !curtain.isConnected) return;
     requestAnimationFrame(frame);
     once('power', SND.power);
@@ -225,14 +256,17 @@
 
     if (canBlur) {
       gl.clearRect(0, 0, glow.width, glow.height);
-      for (const [x, y, c, a] of lit) { gl.globalAlpha = a; gl.fillStyle = c; gl.fillRect(x * C, y * C, C, C); }
+      for (const [x, y, c, a] of lit) { gl.globalAlpha = a; gl.fillStyle = c; gl.fillRect((x * C) / Q, (y * C) / Q, C / Q, C / Q); }
+      gl.globalAlpha = 1;
+      gA.clearRect(0, 0, glowA.width, glowA.height); gA.filter = `blur(${(C * 1.6) / Q}px)`; gA.drawImage(glow, 0, 0); gA.filter = 'none';
+      gB.clearRect(0, 0, glowB.width, glowB.height); gB.filter = `blur(${(C * 0.5) / Q}px)`; gB.drawImage(glow, 0, 0); gB.filter = 'none';
       g.globalCompositeOperation = 'lighter';
-      g.filter = `blur(${C * 1.6}px)`; g.globalAlpha = 0.6; g.drawImage(glow, 0, 0);
-      g.filter = `blur(${C * 0.5}px)`; g.globalAlpha = 0.4; g.drawImage(glow, 0, 0);
-      g.filter = 'none'; g.globalAlpha = 1;
+      g.globalAlpha = 0.6; g.drawImage(glowA, 0, 0, canvas.width, canvas.height);
+      g.globalAlpha = 0.4; g.drawImage(glowB, 0, 0, canvas.width, canvas.height);
+      g.globalAlpha = 1;
     }
     g.globalCompositeOperation = 'lighter';
-    for (const [x, y, c, a] of lit) lamp(g, x, y, c, a);
+    for (const [x, y, c, a] of lit) g.drawImage(sprite(c, a), x * C, y * C);
     g.globalCompositeOperation = 'source-over';
 
     // 命令行的字（普通字，带一点辉光）
@@ -299,7 +333,6 @@
       if (cursor && Math.floor(t * 3.2) % 2 === 0) { g.fillStyle = ACCENT; g.shadowColor = 'rgba(212,90,60,.6)'; g.fillRect(cursor[0], cursor[1] + fs * 0.05, fs * 0.55, fs * 1.05); }
       g.restore();
     }
-    if (t >= END - 0.5) once('off', SND.off);
   }
   requestAnimationFrame(frame);
 })();

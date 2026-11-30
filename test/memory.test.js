@@ -3660,3 +3660,61 @@ test('时间按用户那边的时区算；不是今天的事标上是哪天，�
     assert.ok(!replay(entries.slice(2), now, { working: { minutes: 2000, said: 20 }, gist: null })[0].content.includes('下面是'), '全是今天的就不标');
   } finally { zone.setZone(null); }
 });
+
+test('英文分句与标题：按句点拆开但不断开缩写/小数/省略号；英文标题按词截断更可读', () => {
+  const { m } = timed();
+  const heard = m.hear('Dr. Smith checked 3.14 samples in the U.S. yesterday. Then we drove to Seattle... still thinking about it. We stayed two nights.');
+  assert.strictEqual(heard.length, 3, '拆成三句，不被 Dr./3.14/U.S./... 误拆');
+  assert.ok(heard[0].text.includes('Dr. Smith') && heard[0].text.includes('3.14') && heard[0].text.includes('U.S.'));
+  assert.ok(heard[1].text.includes('Seattle...'));
+  assert.ok(heard[2].text.includes('two nights'));
+  const en = m.plant("I've been using my Canon EOS R5 with a 50mm lens for street photography", []);
+  assert.ok(en.title.length > 14 && en.title.length <= 37, `英文标题可读（${en.title}）`);
+  assert.ok(en.title.startsWith("I've been using my Canon"), '按词截断不断在单词中间');
+  const zh = m.plant('今天下午去公园散步看到很多人在放风筝特别热闹', []);
+  assert.ok(zh.title.length <= 15, `中文标题保持精简（${zh.title}）`);
+});
+
+test('recallHint 与 recall 工具：返回日期和命中片段且遵守淡化阶段；深思/工作档扩大上限到 12', async () => {
+  const { runTool } = require('../src/agent');
+  const { m, time } = timed();
+  time.now = Date.parse('2026-05-12T10:00:00Z');
+  const s = m.plant('On May 12 I bought a blue Subaru Crosstrek for road trips in Oregon.', ['Subaru', 'Crosstrek']);
+  const h0 = m.recallHint(s.id, 'Subaru Crosstrek');
+  assert.strictEqual(h0.when, '2026-05-12');
+  assert.ok(h0.preview.includes('Subaru Crosstrek'), '清晰记忆返回命中片段');
+  s.fragments[0].stage = 1;
+  const h1 = m.recallHint(s.id, 'Subaru');
+  assert.strictEqual(h1.when, '2026-05-12');
+  assert.ok(h1.preview.length > 0, '淡化到 stage 1 仍返回大意');
+  s.fragments[0].stage = 2;
+  const h2 = m.recallHint(s.id, 'Subaru');
+  assert.ok(h2.preview.length > 0, '淡化到 stage 2 只返回印象');
+  s.fragments[0].stage = 0;
+  // 种入 15 条相关记忆，验证 quick 返回 <=8，deep 返回 <=12
+  for (let i = 0; i < 14; i++) m.plant(`Oregon road trip stop ${i} with Subaru`, ['Subaru', 'Oregon']);
+  const quickRes = JSON.parse(await runTool({ memory: m, level: 'quick', emit() {}, signal: new AbortController().signal }, { name: 'recall', args: { query: 'Subaru' } }, []));
+  const deepRes = JSON.parse(await runTool({ memory: m, level: 'deep', emit() {}, signal: new AbortController().signal }, { name: 'recall', args: { query: 'Subaru' } }, []));
+  assert.strictEqual(quickRes.memories.length, 8);
+  assert.strictEqual(deepRes.memories.length, 12);
+  assert.ok(quickRes.memories[0].when && quickRes.memories[0].preview, 'recall 结果带日期和预览');
+});
+
+test('后台整理节流：非深整理时念头没攒够不叫模型；攒够或深整理才整理；模型无进展时提前停下', async () => {
+  const { runTidy, TIDY_MIN } = require('../src/sleep');
+  const { m } = timed();
+  const topics = ['苹果派烤焦了', '香蕉牛奶很好喝', '吉他弦断了', '钢琴调音师来过', '周末去登山', '海边潜水很凉快', '烘焙吐司发起来了', '陶艺拉坯歪了', '街拍胶片洗出来了', '沿河骑行十公里', '围棋下输了', '练楷书毛笔字', '用望远镜看木星', '阳台种的薄荷长高了', '木工刨花一地'];
+  for (let i = 0; i < 3; i++) m.jot(topics[i], []);
+  const idle = await scriptedModel([['consolidate', { memories: [], forget: [] }], ['consolidate', { memories: [], forget: [] }]]);
+  try {
+    const skipped = await runTidy({ memory: m, cfg: idle.cfg, emit() {}, save() {}, signal: new AbortController().signal, deep: false });
+    assert.strictEqual(skipped.processed, 0);
+    assert.strictEqual(idle.seen.length, 0, '念头太少时不花模型调用');
+    // 攒够 TIDY_MIN 后才会调用；模型返回空结果时只调 1 次就停，不空转
+    for (let i = 3; i < topics.length; i++) m.jot(topics[i], []);
+    assert.ok(m.cache.length >= TIDY_MIN);
+    const ran = await runTidy({ memory: m, cfg: idle.cfg, emit() {}, save() {}, signal: new AbortController().signal, deep: false });
+    assert.strictEqual(idle.seen.length, 1, '攒够才叫模型，且无进展提前停下');
+    assert.ok(ran.processed >= TIDY_MIN);
+  } finally { idle.server.close(); }
+});

@@ -1,4 +1,4 @@
-// 对方发来的文件（txt / md / pdf / docx）：服务器取出文字存进数据库，她像读网页一样一段一段地读。
+// 对方发来的文件（txt / md / pdf / docx / csv / json / xlsx）：服务器取出文字存进数据库，她像读网页一样一段一段地读。
 // 只存文字，不存原文件。
 'use strict';
 
@@ -8,7 +8,8 @@ const zlib = require('zlib');
 const MAX_BYTES = 8 * 1024 * 1024; // 一个文件最多 8MB
 const MAX_CHARS = 300000; // 取出的文字最多留这么多
 const PART_CHARS = 60000; // 每个数据库文档存这么多字（中文约 180KB，远低于单文档上限）
-const KINDS = { '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.pdf': 'pdf', '.docx': 'docx' };
+const KINDS = { '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.pdf': 'pdf', '.docx': 'docx', '.csv': 'csv', '.tsv': 'csv', '.json': 'json', '.xlsx': 'xlsx' };
+const KIND_LIST = 'txt、md、pdf、docx、csv、json、xlsx';
 
 /** 文本文件：先按 UTF-8 读，读出乱码再按 GB18030（国内 Windows 记事本常用）读。 */
 function decodeText(buffer) {
@@ -28,7 +29,7 @@ function unzipEntry(buffer, wanted) {
   for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
     if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('不是有效的 docx 文件');
+  if (eocd < 0) throw new Error('不是有效的 docx / xlsx 文件');
   const count = buffer.readUInt16LE(eocd + 10);
   let p = buffer.readUInt32LE(eocd + 16);
   for (let n = 0; n < count && p + 46 <= buffer.length; n++) {
@@ -42,14 +43,14 @@ function unzipEntry(buffer, wanted) {
     const name = buffer.toString('utf8', p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extraLen + commentLen;
     if (name !== wanted) continue;
-    if (buffer.readUInt32LE(local) !== 0x04034b50) throw new Error('docx 文件损坏');
+    if (buffer.readUInt32LE(local) !== 0x04034b50) throw new Error('文件损坏');
     const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
     const data = buffer.subarray(start, start + size);
     if (method === 0) return data;
     if (method === 8) return zlib.inflateRawSync(data, { maxOutputLength: 64 * 1024 * 1024 });
-    throw new Error('docx 用了不认识的压缩方式');
+    throw new Error('文件用了不认识的压缩方式');
   }
-  throw new Error('docx 里没有正文');
+  throw Object.assign(new Error(wanted.startsWith('xl/') ? 'xlsx 里缺东西' : 'docx 里没有正文'), { missing: wanted });
 }
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -61,6 +62,58 @@ function docxText(buffer) {
     .replace(/<\/w:p>/g, '\n')
     .replace(/<[^>]+>/g, '')
     .replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : XML_ENTITIES[e] ?? m));
+}
+
+const unxml = (s) => String(s).replace(/&(#x[0-9a-f]+|#\d+|\w+);/gi, (m, e) => (e[0] === '#' ? String.fromCodePoint(e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1))) : XML_ENTITIES[e] ?? m));
+const XLSX_ROWS = 20000;
+const XLSX_COLS = 200; // 一行最多读这么多列 // 每张表最多取这么多行
+/** Excel：每张表变成一段 CSV，前面一行“# 工作表：名字” */
+function xlsxText(buffer) {
+  const read = (p) => { try { return unzipEntry(buffer, p).toString('utf8'); } catch (e) { if (e.missing) return ''; throw e; } };
+  const workbook = read('xl/workbook.xml');
+  if (!workbook) throw new Error('不是有效的 xlsx 文件');
+  const rels = {};
+  for (const m of read('xl/_rels/workbook.xml.rels').matchAll(/<Relationship\b[^>]*>/g)) {
+    const id = (m[0].match(/\bId="([^"]+)"/) || [])[1];
+    const target = (m[0].match(/\bTarget="([^"]+)"/) || [])[1];
+    if (id && target) rels[id] = target.replace(/^\/?(xl\/)?/, 'xl/');
+  }
+  const texts = (xml) => unxml([...xml.matchAll(/<t\b[^>]*>([\s\S]*?)<\/t>/g)].map((t) => t[1]).join(''));
+  const shared = [...read('xl/sharedStrings.xml').matchAll(/<si>([\s\S]*?)<\/si>/g)].map((m) => texts(m[1]));
+  const col = (ref) => { let n = 0; for (const c of String(ref).replace(/\d+$/, '')) n = n * 26 + c.charCodeAt(0) - 64; return n - 1; };
+  const cell = (v) => (/[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
+  const out = [];
+  for (const m of workbook.matchAll(/<sheet\b[^>]*>/g)) {
+    const name = unxml((m[0].match(/\bname="([^"]*)"/) || [])[1] || '表');
+    const rid = (m[0].match(/\br:id="([^"]+)"/) || [])[1];
+    const xml = rels[rid] ? read(rels[rid]) : '';
+    const lines = [];
+    for (const r of xml.matchAll(/<row\b[^>]*>([\s\S]*?)<\/row>/g)) {
+      if (lines.length >= XLSX_ROWS) break;
+      const row = [];
+      for (const c of r[1].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
+        const attrs = c[1];
+        const body = c[2] || '';
+        const ref = (attrs.match(/\br="([A-Z]+\d+)"/) || [])[1];
+        const t = (attrs.match(/\bt="(\w+)"/) || [])[1];
+        const v = (body.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+        let text = '';
+        if (t === 's') text = shared[Number(v)] ?? '';
+        else if (t === 'inlineStr') text = texts(body);
+        else if (t === 'b') text = v === '1' ? 'TRUE' : 'FALSE';
+        else text = v !== undefined ? unxml(v) : '';
+        const at = ref ? col(ref) : row.length;
+        if (at >= XLSX_COLS || (!text && at >= row.length)) continue; // 太靠右的、行尾的空格子不要
+        while (row.length < at) row.push('');
+        row[at] = cell(text);
+      }
+      while (row.length && row[row.length - 1] === '') row.pop();
+      lines.push(row.join(','));
+    }
+    while (lines.length && !lines[lines.length - 1].replace(/,/g, '')) lines.pop();
+    out.push(`# 工作表：${name}\n${lines.join('\n')}`);
+  }
+  return out.join('\n\n');
 }
 
 let pdfjs = null;
@@ -99,9 +152,9 @@ async function pdfText(buffer, pdfRoot) {
 /** 取出文件里的文字。 */
 async function extract(buffer, name, { pdfRoot } = {}) {
   const kind = KINDS[path.extname(String(name || '')).toLowerCase()];
-  if (!kind) throw new Error('只能读 txt、md、pdf、docx 文件');
+  if (!kind) throw new Error(`只能读 ${KIND_LIST} 文件`);
   if (buffer.length > MAX_BYTES) throw new Error('文件太大了，最多 8MB');
-  const raw = kind === 'pdf' ? await pdfText(buffer, pdfRoot) : kind === 'docx' ? docxText(buffer) : decodeText(buffer);
+  const raw = kind === 'pdf' ? await pdfText(buffer, pdfRoot) : kind === 'docx' ? docxText(buffer) : kind === 'xlsx' ? xlsxText(buffer) : decodeText(buffer);
   const text = raw.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   if (!text) throw new Error('文件里没有文字');
   return { kind, text: text.slice(0, MAX_CHARS), cut: text.length > MAX_CHARS, total: text.length };
@@ -115,7 +168,7 @@ const PERMISSION_FLAG = process.allowedNodeEnvironmentFlags.has('--permission') 
 
 function extractSandboxed(buffer, name, { pdfRoot } = {}) {
   const kind = KINDS[path.extname(String(name || '')).toLowerCase()];
-  if (!kind) return Promise.reject(new Error('只能读 txt、md、pdf、docx 文件'));
+  if (!kind) return Promise.reject(new Error(`只能读 ${KIND_LIST} 文件`));
   if (buffer.length > MAX_BYTES) return Promise.reject(new Error('文件太大了，最多 8MB'));
   const { spawn } = require('child_process');
   const worker = path.join(__dirname, 'extract-worker.js');
@@ -199,7 +252,16 @@ async function createFiles({ db, collection, pdfRoot }) {
     const end = Math.min(text.length, start + Math.max(500, Math.min(12000, Math.floor(Number(length) || 6000))));
     return { id: meta.id, name: meta.name, from: start, to: end, total: text.length, text: text.slice(start, end), ...(end < text.length ? { more: `后面还有，接着读用 from=${end}` } : { end: true }), ...(meta.cut && end >= text.length ? { note: `原文有 ${meta.total} 字，只留了前 ${meta.chars} 字` } : {}) };
   }
-  return { find, save, read, list: () => [...metas.values()] };
+  /** 从资料库里删掉一个文件 */
+  async function remove(id) {
+    const meta = find(id);
+    for (let i = 0; i < meta.parts; i++) await db.del(collection, `filetext.${meta.id}.${i}`);
+    await db.del(collection, `file.${meta.id}`);
+    metas.delete(meta.id);
+    cache.delete(meta.id);
+    return meta;
+  }
+  return { find, save, read, remove, text: textOf, list: () => [...metas.values()] };
 }
 
 module.exports = { createFiles, extract, extractSandboxed, MAX_BYTES };

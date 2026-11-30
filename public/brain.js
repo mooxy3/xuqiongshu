@@ -4,6 +4,8 @@ import { createFace } from '/face.js';
 import { sfx, sfxOn, setSfx } from '/sfx.js';
 import { createHud } from '/hud.js';
 import { setupMic } from '/mic.js';
+import { docCard } from '/doc.js';
+import { madeCard, createFilesPage } from '/files-page.js';
 
 // 低性能模式：界面和功能一样，只是不画 3D 脑图——不下载 three.js、不开 WebGL、不跑布局和外皮的后台线程。
 // 画图用的东西换成一个什么都不做的替身，原来的代码照常调用，只是全都落空
@@ -548,6 +550,22 @@ async function loadGallery() {
   }
 }
 $('openGallery').onclick = () => { gallery.index = -1; $('gallery').showModal(); loadGallery(); };
+// ---------- 资料：她交的文件、资料库、定好的事 ----------
+async function uploadToLibrary(file) {
+  if (!DOC_RE.test(file.name)) throw new Error('只能放 txt、md、pdf、docx、csv、json、xlsx');
+  if (file.size > 8 * 1024 * 1024) throw new Error('太大了，最多 8MB');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  const r = await api('/api/file', { name: file.name, data: btoa(bin), library: true });
+  if (r.cut) addNotice(`《${r.name}》太长，只留了前 ${r.chars} 字`);
+}
+const filesPage = createFilesPage({ api, $, upload: uploadToLibrary, onError: (text) => addMessage('error', text) });
+function refreshFiles() {
+  if (filesPage.isOpen()) filesPage.load();
+}
+$('openFiles').onclick = () => { $('files').showModal(); filesPage.load(); };
+$('closeFiles').onclick = () => $('files').close();
 $('closeGallery').onclick = () => $('gallery').close();
 $('galleryBack').onclick = showGalleryGrid;
 $('galleryPrev').onclick = () => showDrawing(gallery.index - 1);
@@ -576,6 +594,9 @@ function setSleeping(value) {
   renderState();
 }
 // 它现在是什么状态，一眼能看到
+// 工作模式：要她整理资料、写文档时才打开（按钮在输入栏）
+let working = false;
+const WORK_HINT = '说说要整理什么、写什么，可以附上文件…';
 let busyAlone = false;
 function renderState() {
   const state = asleep ? 'asleep' : busyAlone ? 'free' : 'awake';
@@ -583,7 +604,7 @@ function renderState() {
   $('state').textContent = { asleep: '睡着了', free: '在做自己的事', awake: '醒着' }[state];
   $('stateEn').textContent = { asleep: 'ASLEEP', free: 'BUSY', awake: 'AWAKE' }[state];
   $('stateDot').classList.toggle('off', state === 'asleep');
-  $('input').placeholder = asleep ? '她在睡觉，发消息会叫醒她…' : '和她说点什么…';
+  $('input').placeholder = asleep ? '她在睡觉，发消息会叫醒她…' : working ? WORK_HINT : '和她说点什么…';
 }
 function syncThoughts(list) {
   const live = new Set(list.map((t) => t.id));
@@ -1698,6 +1719,26 @@ function msgRow(role, at, cls = '') {
   row.append(who, body);
   return { row, body };
 }
+// 她做出来交给你的文件（Word、Excel、PPT、PDF……）：聊天里一张张能下载的卡片
+function addMade(list, { at, proactive } = {}) {
+  const { row, body } = msgRow('assistant', at, 'msg-made');
+  if (proactive) body.append(el('span', '主动交的', 'msg-tag'));
+  const box = el('div', undefined, 'made-list');
+  for (const f of list) box.append(madeCard(f));
+  body.append(box);
+  addLine(row);
+  return row;
+}
+// 「工作」交来的文档：一张可复制、可下载的文档卡片
+function addDoc(text, { at, quote } = {}) {
+  const { row, body } = msgRow('assistant', at);
+  row.classList.add('msg-doc');
+  if (quote && quote.text) body.append(el('div', `${whoSaid(quote.role)}：${quote.text}`, 'msg-quote'));
+  body.append(docCard(text));
+  offerQuote(row, 'assistant', text.slice(0, 300));
+  addLine(row);
+  return row;
+}
 function addMessage(role, text, { at, proactive, leftOnRead, quote, files, via } = {}) {
   const { row: bubble, body } = msgRow(role, at);
   if (proactive) body.append(el('span', '主动说的', 'msg-tag'));
@@ -2069,7 +2110,8 @@ async function showParts(parts, options = {}) {
       setTyping(true);
       await pause(Math.min(1800, 500 + part.length * 25));
     }
-    addMessage('assistant', part, i === 0 ? options : {});
+    if (options.doc) addDoc(part, i === 0 ? options : {});
+    else addMessage('assistant', part, i === 0 ? options : {});
     sfx('msg');
     if (clip) {
       if (i + 1 < parts.length) setTyping(true);
@@ -2085,6 +2127,7 @@ function setTyping(on) {
   if (!on) { if (current) current.remove(); return; }
   if (current) return;
   const dots = el('div', undefined, 'typing');
+  dots.dataset.label = '正在想';
   dots.setAttribute('aria-label', '正在回复');
   dots.append(el('i'), el('i'), el('i'));
   log.append(dots);
@@ -2206,7 +2249,15 @@ function connect() {
       showHudBanner('SYNC', '回神完成 · 记忆已就位');
     }
     if (e.type === 'image' && e.by !== 'user') addImages([e.id]);
+    if (e.type === 'made' && e.file) { addMade([e.file]); logEvent('FILE', `交了${e.file.kind}《${e.file.name}》`); refreshFiles(); }
+    if (e.type === 'schedule') refreshFiles();
     if (e.type === 'clock') renderClock(e.clock);
+    if (e.type === 'gear') {
+      const name = LEVEL_NAME[e.level] || '正常';
+      const t = log.querySelector('.typing');
+      if (t) t.dataset.label = e.work ? `工作中 · ${name} · 正在找材料、写` : `${name} · 正在想`;
+      logEvent('GEAR', `${e.work ? '工作 · ' : ''}${name}${e.auto ? '（自动判断）' : ''}${e.model ? ` · ${e.model}` : ''}`);
+    }
     if (e.type === 'surface') {
       showSurface(e);
       if (!e.drift && Array.isArray(e.items) && e.items.length) face.flash('recall');
@@ -2271,9 +2322,9 @@ function renderPending() {
     return item;
   }));
 }
-const DOC_RE = /\.(txt|md|markdown|pdf|docx)$/i;
+const DOC_RE = /\.(txt|md|markdown|pdf|docx|csv|tsv|json|xlsx)$/i;
 async function addDocFile(file) {
-  if (!DOC_RE.test(file.name)) { addMessage('error', `《${file.name}》读不了：只能发 txt、md、pdf、docx`); return; }
+  if (!DOC_RE.test(file.name)) { addMessage('error', `《${file.name}》读不了：只能发 txt、md、pdf、docx、csv、json、xlsx`); return; }
   if (pendingDocs.length >= MAX_DOCS) { addMessage('error', `一次最多 ${MAX_DOCS} 个文件`); return; }
   if (file.size > 8 * 1024 * 1024) { addMessage('error', `《${file.name}》太大了，最多 8MB`); return; }
   const doc = { name: file.name, loading: true };
@@ -2382,10 +2433,10 @@ $('composer').onsubmit = async (event) => {
   offerRecall(item);
   setBusy(true);
   try {
-    const { parts, noReply, quote: hers } = await api('/api/chat', { message, images, ...(docs.length ? { files: docs.map((d) => d.id) } : {}), ...(quote ? { quote } : {}) });
+    const { parts, noReply, doc, quote: hers } = await api('/api/chat', { message, images, gear, ...(working ? { work: true } : {}), ...(docs.length ? { files: docs.map((d) => d.id) } : {}), ...(quote ? { quote } : {}) });
     item.inflight = false;
     if (noReply) markRead(mine);
-    await showParts(parts, hers ? { quote: hers } : {});
+    await showParts(parts, { ...(hers ? { quote: hers } : {}), ...(doc ? { doc: true } : {}) });
   } catch (err) {
     item.inflight = false;
     if (item.recalled) return; // 你撤回了它：原话已经回到输入框
@@ -2407,6 +2458,46 @@ function fitInput() {
 }
 $('input').addEventListener('input', fitInput);
 setupMic({ button: $('mic'), input: $('input'), fit: fitInput, note: (t) => addNotice(t) });
+
+// ---------- 思考挡位：滑块 0 自动、1 正常、2 深思、3 超频。只管她想多深，不额外费精力 ----------
+const GEAR_NAMES = ['自动', '正常', '深思', '超频'];
+const GEAR_WHEN = ['平时不用管，交给她自己判断', '闲聊、情绪互动、简单问答', '写方案、理思路、一般难题', '复杂决策、硬核排错、深度研究'];
+const LEVEL_NAME = { quick: '正常', deep: '深思', super: '超频' };
+let gear = 0;
+try { gear = Math.max(0, Math.min(3, Math.trunc(Number(localStorage.getItem('gear'))) || 0)); } catch { /* 存不了就用自动 */ }
+function renderGear() {
+  $('gear').value = String(gear);
+  $('gear').setAttribute('aria-valuetext', `${GEAR_NAMES[gear]}：${GEAR_WHEN[gear]}`);
+  $('gearName').textContent = GEAR_NAMES[gear];
+  $('gearBtnName').textContent = GEAR_NAMES[gear];
+  $('gearWhen').textContent = GEAR_WHEN[gear];
+  $('gearWrap').dataset.gear = String(gear);
+  $('gearPop').title = `思考挡位 · ${GEAR_NAMES[gear]}：${GEAR_WHEN[gear]}（往右拖，她想得越深）`;
+  $('gear').style.setProperty('--k', String(gear / 3));
+}
+// 手机上：点按钮，滑块从上面弹出来；点别处或按 Esc 收起
+function openGearPop(open) {
+  $('gearWrap').classList.toggle('open', open);
+  $('gearBtn').setAttribute('aria-expanded', String(open));
+  if (open) $('gear').focus();
+}
+$('gearBtn').addEventListener('click', () => openGearPop(!$('gearWrap').classList.contains('open')));
+document.addEventListener('pointerdown', (e) => { if ($('gearWrap').classList.contains('open') && !e.target.closest('#gearWrap')) openGearPop(false); });
+$('gearPop').addEventListener('keydown', (e) => { if (e.key === 'Escape' && $('gearWrap').classList.contains('open')) { e.preventDefault(); openGearPop(false); $('gearBtn').focus(); } });
+// ---------- 工作：要她整理资料、写文档、给长回答时才打开；默认关着，每次打开页面都是关的 ----------
+function setWorking(on) {
+  working = on;
+  $('workMode').setAttribute('aria-pressed', String(on));
+  $('composer').classList.toggle('working', on);
+  if (!/睡觉/.test($('input').placeholder)) $('input').placeholder = on ? WORK_HINT : '和她说点什么…';
+}
+$('workMode').addEventListener('click', () => { setWorking(!working); $('input').focus(); });
+$('gear').addEventListener('input', () => {
+  gear = Number($('gear').value) || 0;
+  try { localStorage.setItem('gear', String(gear)); } catch { /* 只是这次有效 */ }
+  renderGear();
+});
+renderGear();
 $('input').addEventListener('keydown', (e) => {
   // isComposing：中文输入法选词时按回车不发送
   if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
@@ -2449,13 +2540,14 @@ $('tabPrefs').onclick = openPrefs;
 })();
 // 对话 / 脑图：中间一栏的两个视图（记在这台浏览器里）；低性能模式只有对话
 // 模块都是中间的页面：对话、脑图、本子、图片、设置。本子、图片、设置用的还是 <dialog>，但不弹出来，开着就是那一页
-const PAGES = { notebook: $('notebook'), gallery: $('gallery'), prefs: $('prefs') };
+const PAGES = { notebook: $('notebook'), gallery: $('gallery'), files: $('files'), prefs: $('prefs') };
 const VIEW_INFO = {
   chat: ['DLG-01', 'DIALOG', () => `/ 对话 · 和${herLabel}`, 'tabChat'],
   brain: ['BRN-02', 'NEURAL MAP', () => '/ 脑图 · 一个球是一件事，线是隧道', 'tabBrain'],
   notebook: ['NTB-03', 'NOTEBOOK', () => '/ 本子 · 她自己写的东西', 'openNotebook'],
   gallery: ['GAL-04', 'GALLERY', () => '/ 图片 · 她画的画和截的网页', 'openGallery'],
-  prefs: ['SET-05', 'SETTINGS', () => '/ 设置', 'tabPrefs'],
+  files: ['FIL-05', 'FILES', () => '/ 资料 · 她交的文件、资料库、定好的事', 'openFiles'],
+  prefs: ['SET-06', 'SETTINGS', () => '/ 设置', 'tabPrefs'],
 };
 let currentView = 'chat';
 let lastMain = 'chat'; // 从本子、图片、设置返回时回到对话还是脑图
@@ -2506,7 +2598,7 @@ $('tabBrain').onclick = () => setView('brain');
 // Alt+1…4：对话、脑图、本子、图片
 addEventListener('keydown', (e) => {
   if (!e.altKey || e.ctrlKey || e.metaKey || document.querySelector('dialog[open]:not(.modpage)')) return;
-  const go = { 1: () => setView('chat'), 2: () => setView('brain'), 3: () => $('openNotebook').click(), 4: () => $('openGallery').click() }[e.key];
+  const go = { 1: () => setView('chat'), 2: () => setView('brain'), 3: () => $('openNotebook').click(), 4: () => $('openGallery').click(), 5: () => $('openFiles').click() }[e.key];
   if (go) { e.preventDefault(); go(); }
 });
 try { setView(localStorage.getItem('view') || 'chat'); } catch { setView('chat'); }
@@ -2524,6 +2616,7 @@ applyTheme(document.documentElement.dataset.theme || '');
 // 手机底下一排：对话、状态、本子、图片、会话
 $('pnBook').onclick = () => $('openNotebook').click();
 $('pnGallery').onclick = () => $('openGallery').click();
+$('pnFiles').onclick = () => $('openFiles').click();
 $('pnChat').onclick = () => { setSummary(false); toggleSessions(false); if (PAGES[currentView]) setView(lastMain); };
 function syncPhoneNav() {
   const summary = document.body.classList.contains('show-summary');
@@ -2534,6 +2627,7 @@ function syncPhoneNav() {
   $('pnChat').setAttribute('aria-pressed', String(!summary && !list && !PAGES[page]));
   $('pnBook').setAttribute('aria-pressed', String(!summary && !list && page === 'notebook'));
   $('pnGallery').setAttribute('aria-pressed', String(!summary && !list && page === 'gallery'));
+  $('pnFiles').setAttribute('aria-pressed', String(!summary && !list && page === 'files'));
 }
 // 550W 风格认知事件横幅：只在关键认知事件时短暂出现，不打扰日常对话
 let hudTimer = null;
@@ -2997,8 +3091,9 @@ $('nameInput').onkeydown = (e) => { if (e.key === 'Enter') $('nameSave').click()
   let recallable = null;
   for (const m of await api('/api/history')) {
     if (m.role === 'notice') { addNotice(m.content); recallable = null; continue; }
+    if (m.made) { addMade(m.made, { at: m.at, proactive: m.proactive }); continue; }
     const shown = m.images ? addImages(m.images, m.role) : null;
-    const bubble = m.content || (m.files && m.files.length) ? addMessage(m.role, m.content || '', { at: m.at, proactive: m.proactive, leftOnRead: m.leftOnRead, quote: m.quote, files: m.files, via: m.via }) : null;
+    const bubble = m.doc && m.content ? addDoc(m.content, { at: m.at, quote: m.quote }) : m.content || (m.files && m.files.length) ? addMessage(m.role, m.content || '', { at: m.at, proactive: m.proactive, leftOnRead: m.leftOnRead, quote: m.quote, files: m.files, via: m.via }) : null;
     if (m.role === 'user') recallable = { nodes: [shown, bubble].filter(Boolean), message: m.content || '', images: m.images || [], files: m.files || [], quote: m.quote || null, inflight: false };
   }
   if (recallable) offerRecall(recallable);

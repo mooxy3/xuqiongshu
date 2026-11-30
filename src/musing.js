@@ -10,7 +10,7 @@ const skills = require('./skills');
 const extra = require('./extra'); // 设置里手动写的提示词
 
 const MAX_STEPS = 12; // 一段空闲时间最多调用模型的次数，最后一次只能歇下
-const FREE_TOOL_NAMES = ['web_search', 'read_page', 'page_screenshot', 'image_search', 'view_image', 'look_at', 'read_file', 'method', 'check_clock', 'jot', 'put_down', 'clear_desk', 'feel', 'want', 'recall', 'read_source', 'write', 'read_notebook', 'edit_notebook', 'draw', 'paint', 'believe', 'practice', 'browse', 'attend', 'foresee'];
+const FREE_TOOL_NAMES = ['web_search', 'deep_search', 'read_page', 'page_screenshot', 'image_search', 'view_image', 'look_at', 'read_file', 'library', 'run_code', 'method', 'check_clock', 'jot', 'put_down', 'clear_desk', 'feel', 'want', 'recall', 'read_source', 'write', 'read_notebook', 'edit_notebook', 'draw', 'paint', 'believe', 'practice', 'browse', 'attend', 'foresee'];
 
 const REST = {
   name: 'rest',

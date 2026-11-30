@@ -2,23 +2,58 @@
 'use strict';
 
 const { complete, toolResults, withState } = require('./llm');
-const { search, searchImages, readPage, fetchImage } = require('./web');
-const { snapshotPage } = require('./snapshot');
+const { search, deepSearch, searchImages, readPage, fetchImage, setRenderer } = require('./web');
+const { snapshotPage, findBrowser } = require('./snapshot');
 const { createBrowser } = require('./browser');
 let browser = null; // 逛网页用的后台浏览器，用到才开
 const getBrowser = () => browser || (browser = createBrowser());
+// 读网页被网站拒绝时，另开一个无头浏览器去读（和她逛网页那个分开，不打断她正在看的页面）
+let reader = null;
+if (findBrowser()) setRenderer((url) => (reader || (reader = createBrowser())).render(url));
+const TIME_NAME = { day: '最近一天', week: '最近一周', month: '最近一个月', year: '最近一年' };
 const { EMOTIONS } = require('./memory');
 const { replay } = require('./stream');
 const skills = require('./skills'); // 对方在设置里关掉的事，她做不了
 const extra = require('./extra'); // 设置里手动写的提示词
 
 const MAX_STEPS = 16;
-const FRESH_RECALL = 3; // 听到一句话，最多顺带想起几件刚经历过、还没整理的事
+const FRESH_RECALL = 3;
+// 思考挡位：1 正常、2 深思、3 超频；0 是自动（听这句话时顺手判断）。挡位只管想多深，不额外费精力
+const GEARS = { 1: 'quick', 2: 'deep', 3: 'super' };
+const GEAR = {
+  quick: { recall: 8 },
+  deep: { recall: 12, steps: MAX_STEPS },
+  super: { recall: 16, steps: MAX_STEPS * 2 },
+};
+const GEAR_NOTE = {
+  deep: '这一句值得多想一想（深思）：先在心里把问题拆开、推演一遍再开口；可以多用 recall 翻翻相关的记忆，看看你的做法里有没有用得上的（method read）。想通的好办法值得用 method 记下来。',
+  super: '这一句要用全力想（超频）：把相关的记忆都挖出来（recall、read_source），需要就去查证；一步步推演，每个结论都核对依据；和你以前的记忆、对方说过的话对不上的地方要弄清楚。回答前你会先被要求反驳自己的草稿。费劲想通的结论或办法，用 method 或本子记下来，下次不用从头想。',
+};
+// 工作：对方按了「工作」才有。这一轮不是发手机消息，是交一份完整的成品（整理资料、写文档、做方案、长回答）
+const WORK_NOTE = `对方打开了「工作」：这一次是要你实打实干活，交一份成品（整理资料、写文档、做方案、长回答之类），不是发手机消息——“发消息”那几条这次不适用，也不要用 [[断]] 拆开。
+先把材料找齐：对方发的文件用 read_file 读全，以前发过的资料用 library 翻；需要就去网上查（deep_search 查准、带出处；web_search 看个大概；read_page 细读），翻你的记忆和本子。数字要算、表格要整理就用 run_code 算准，不要心算。
+对方要的是 Word、Excel、PPT、PDF 这种文件，就用 make_file 做出来交给他，回复里简单说做了什么、怎么组织的就行，不用把全文再贴一遍。
+然后一次交出完整、结构清楚的东西：用 Markdown（标题、列表、表格、代码块），篇幅按需要来，不为了像聊天而缩短，也不灌水。第一行用“# 标题”写这份东西叫什么；结尾说明资料从哪来、还缺什么或哪里没把握。说话的口气还是你自己。`;
+const WORK = { recall: 16, steps: MAX_STEPS * 2 };
+// 对方要她过一会儿、到某个时间再叫他、提醒他、发消息、做事：要有“叫/提醒/发……”，也要有时间
+const TIMED_DO = /(叫|喊|提醒|告诉|通知|催|找)(一下)?我|叫醒|给我发|发给我|发我|定个?(时|闹钟)/;
+const TIMED_WHEN = /([0-9]+|[一二两三四五六七八九十半几]+)\s*个?\s*(分钟|小时|钟头)|[0-9]{1,2}\s*[:：点]|明天|后天|今晚|今天|早上|上午|中午|下午|晚上|待会|一会|过会|到时候|每天|每周|工作日/;
+const asksTimed = (text) => TIMED_DO.test(text) && TIMED_WHEN.test(text);
+const SCHEDULE_NUDGE = '（内部，不是用户说的：先别发。对方是要你过一会儿或到某个时间再叫他、提醒他、发消息或去做事，可你还没用 schedule 定下来——不定，到时候你不会被叫起来，这件事就落空了。现在用 schedule 定好，再跟对方说定在什么时候。你现在说的话是马上发出去的，还没到那个时间，别说“到点了”。说的时间今天已经过了，就问清楚是不是明天。要是对方其实不是这个意思，就照原来的回答说。不要提到这次提示。）';
+const CRITIQUE = '（内部，不是用户说的：先别发。把你上面这版回答当草稿，自己挑刺——哪里证据不够、推理有跳步、漏了什么情况、和你记得的事或对方说过的话有没有冲突。有问题就接着查、接着改；最后直接给出改好的完整回答，不要提到这次自查。）'; // 听到一句话，最多顺带想起几件刚经历过、还没整理的事
 const { HUMAN } = require('./voice');
 const sound = require('./sound');
 const methods = require('./methods');
 let fileStore = null; // 对方发来的文件（server 里接上）
-const setFiles = (f) => { fileStore = f; };
+let library = null; // 资料库：在对方发来过的所有文件里找
+const setFiles = (f) => { fileStore = f; library = null; };
+let made = null; // 她做出来交给对方的文件（server 里接上）
+const setMade = (m) => { made = m; };
+let scheduler = null; // 定好的事（server 里接上）
+const setSchedule = (s) => { scheduler = s; };
+const { runCode } = require('./sandbox');
+const { createLibrary } = require('./library');
+const zoneReading = (ms) => require('./zone').reading(ms);
 let selfcode = null; // 自己排查、提改动（server 里接上）
 const setSelfcode = (s) => { selfcode = s; };
 let embedder = null; // 按意思找记忆起点的本地小模型（server 里接上；没有就只按字面）
@@ -87,19 +122,40 @@ function finishParts(parts) {
 const WEB_TOOLS = [
   {
     name: 'web_search',
-    description: '上网搜索。想查什么都可以。搜索词不要包含用户的隐私或记忆内容。',
+    description: '上网搜索，几个搜索引擎一起搜、合在一起排（from 是哪几家搜到的）。只看标题和摘要，快；要正文里的细节、数字、出处，用 deep_search 或 read_page。搜索词不要包含用户的隐私或记忆内容。',
     parameters: {
       type: 'object',
-      properties: { query: { type: 'string', description: '搜索词' } },
+      properties: {
+        query: { type: 'string', description: '搜索词' },
+        time: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: '只要最近一天 / 一周 / 一月 / 一年的（查新闻、最新消息时用）；不限就不填' },
+        site: { type: 'string', description: '只搜某个网站，比如 zhihu.com、gov.cn；不限就不填' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'deep_search',
+    description: '深入查：搜完自动打开前几个网页，从正文里挑出和问题最相关的段落，编好号（n）带回来，比只看摘要可靠。要查准、要细节和数字、要比较几家说法、要写资料时用；回答时用到哪条就标 [n]，对得上来源。比 web_search 慢（十几秒）。搜索词不要包含用户的隐私或记忆内容。',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '要查的问题或关键词' },
+        pages: { type: 'integer', description: '读几个网页，2~6，默认 4' },
+        time: { type: 'string', enum: ['day', 'week', 'month', 'year'], description: '只要最近一天 / 一周 / 一月 / 一年的；不限就不填' },
+        site: { type: 'string', description: '只查某个网站；不限就不填' },
+      },
       required: ['query'],
     },
   },
   {
     name: 'read_page',
-    description: '打开任意网页读正文，想看什么看什么。结果里的 images 是网页上的图片，想看哪张就用 view_image。网址里不要包含用户的隐私或记忆内容。不能访问本机和内网。',
+    description: '打开任意网页读正文（去掉了导航、广告、评论），也能读 PDF。一次给一段，没读完会有 next_from，带上它接着往下读。结果里的 images 是网页上的图片，想看哪张就用 view_image。网址里不要包含用户的隐私或记忆内容。不能访问本机和内网。',
     parameters: {
       type: 'object',
-      properties: { url: { type: 'string', description: '完整网址' } },
+      properties: {
+        url: { type: 'string', description: '完整网址' },
+        from: { type: 'integer', description: '从第几个字接着读（上一次结果里的 next_from）；从头读不填' },
+      },
       required: ['url'],
     },
   },
@@ -180,6 +236,71 @@ const TOOLS = [
         from: { type: 'number', description: '从第几个字开始，默认 0' },
       },
       required: ['id'],
+    },
+  },
+  {
+    name: 'library',
+    description: '翻资料库：对方发来过的所有文件都在里面（不只是这一轮的）。search 按问题找出最相关的段落，带文件 id 和位置 from，要细读就用 read_file 从那个 from 接着读；list 看有哪些文件。对方问到“我之前发你的那份……”、要你根据他的资料回答时先翻这里。回答时说清是哪份文件里的。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['search', 'list'] },
+        query: { type: 'string', description: 'search 时要找什么' },
+        ids: { type: 'array', items: { type: 'string' }, description: '只在这几个文件里找（可选）' },
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'run_code',
+    description: '跑一段 JavaScript 算东西：精确计算、统计、处理表格数据、换算、排序筛选、生成 CSV/JSON。要算数、数据多、怕算错时用它，不要心算。'
+      + '在沙盒里跑：不能联网、不能读写电脑上的文件、没有 require 和定时器，最多 15 秒。可以直接写 await 和 return（return 的值会带回来）。'
+      + '能用的：print(...) / console.log 打印；files[\'file-3\'] 是对方发来的文件的文字（先在 files 参数里列上）；csv(文字) 读成二维数组（数字自动变数字）；tables(文字) 把 Excel 文件拆成 {表名: 二维数组}；toCsv(二维数组)；save(\'名字.csv\', 内容) 存成文件给对方下载（csv/json/txt/md/svg/html，最多 6 个）。'
+      + '要交 Word、Excel、PPT、PDF 就用 make_file。',
+    parameters: {
+      type: 'object',
+      properties: {
+        code: { type: 'string', description: 'JavaScript 代码' },
+        files: { type: 'array', items: { type: 'string' }, description: '要交给代码的文件 id，比如 ["file-3"]（可选）' },
+      },
+      required: ['code'],
+    },
+  },
+  {
+    name: 'make_file',
+    description: '做一个文件交给对方下载：docx（Word）、pdf、xlsx（Excel）、pptx（PPT），或 csv、md、txt、json。对方要“做成文档 / 表格 / PPT / 导出”时用；做完对方在聊天里会看到文件卡片，点了就能下载，你不用再把内容贴一遍，简单说做了什么就行。'
+      + 'docx、pdf：content 写 Markdown（# 标题、## 小节、列表、表格、**粗体**、> 引用、代码块）。'
+      + 'xlsx：sheets 是 [{name: 表名, rows: [[表头…], [第一行…], …]}]，第一行当表头；数字写成数字；“=SUM(B2:B9)”这样以 = 开头的是公式。'
+      + 'pptx：slides 是 [{title, subtitle?, bullets?: [文字 或 {text, level: 1}]}]，第一页只给 title、subtitle 就是封面；每页要点别太多（五六条），一句话说清一件事。'
+      + '内容要是真查过、算过的，不要编数字。',
+    parameters: {
+      type: 'object',
+      properties: {
+        format: { type: 'string', enum: ['docx', 'pdf', 'xlsx', 'pptx', 'csv', 'md', 'txt', 'json'] },
+        name: { type: 'string', description: '文件名（不用带扩展名）' },
+        content: { type: 'string', description: 'docx/pdf/md/txt/json/csv 的内容' },
+        sheets: { type: 'array', items: { type: 'object' }, description: 'xlsx 的表：[{name, rows}]' },
+        slides: { type: 'array', items: { type: 'object' }, description: 'pptx 的页：[{title, subtitle, bullets}]' },
+        about: { type: 'string', description: '一句话：这份文件是什么（以后你想起它靠这句话）' },
+      },
+      required: ['format', 'name'],
+    },
+  },
+  {
+    name: 'schedule',
+    description: '定时：答应对方“到时候提醒你”“每天帮你看看……”就用它定下来，到点了你会被叫起来，按你写的去做，然后主动告诉对方。add 定一件（when 写时间，按对方那边的钟：“2026-12-01 08:30”“明天 8:00”“后天 晚上8点”“20:30”；或 minutes 写过多少分钟；repeat 可以每天、工作日、每周、每月；task 为 true 表示到时候要先去做事——查资料、算东西、做文件——再告诉对方，false 只是提醒一句）。list 看定了哪些，cancel 取消（id）。what 要写清楚到时候做什么、为什么，脱离现在的对话也能看懂。别替对方乱定，对方要了才定。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['add', 'list', 'cancel'] },
+        what: { type: 'string', description: 'add：到时候做什么' },
+        when: { type: 'string', description: 'add：什么时候' },
+        minutes: { type: 'number', description: 'add：过多少分钟（和 when 二选一）' },
+        repeat: { type: 'string', enum: ['none', 'daily', 'weekdays', 'weekly', 'monthly'], description: 'add：重复，默认 none' },
+        task: { type: 'boolean', description: 'add：到时候要不要先做事再说' },
+        id: { type: 'string', description: 'cancel：哪一件，比如 s3' },
+      },
+      required: ['action'],
     },
   },
   {
@@ -384,12 +505,12 @@ const TOOLS = [
   },
   {
     name: 'recall',
-    description: '按内容在全部记忆里查找，返回相关数据源的 id 和标题。视野外的记忆也能找到。',
+    description: '按内容在全部记忆里查找，返回相关数据源的 id、日期、标题和命中片段预览。视野外的记忆也能找到。检索词请尽量保留对方原话的语言和原词（对方说英文或中英混杂时，query 和 related 务必带上英文原词，不要只翻译成中文去搜）。',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: '要回想的内容' },
-        related: { type: 'array', items: { type: 'string' }, description: '可选：你联想到的其他说法、相关的人和事' },
+        query: { type: 'string', description: '要回想的内容（尽量保留原话关键词和语言）' },
+        related: { type: 'array', items: { type: 'string' }, description: '可选：你联想到的其他说法、原词/英文词、相关的人和事' },
       },
       required: ['query'],
     },
@@ -509,9 +630,10 @@ function optBlock(title, body) {
 }
 
 /** 此刻的状态：每一步都会变，接在对话最后。 */
-function statePrompt(memory, sensed = '') {
+function statePrompt(memory, sensed = '', gearNote = '') {
   const blocks = [
     '（此刻的你。这一段是内部状态，不是用户说的话；它只供你理解自己的状态，不要逐项复述或输出这些内部字段。）',
+    gearNote,
     sensed ? `你刚刚听出对方此刻的状态：${sensed}（这只是你的直觉感受，怎么回应仍由你自己决定）` : '',
     memory.voicePrompt(),
     memory.timePrompt(),
@@ -525,6 +647,7 @@ function statePrompt(memory, sensed = '') {
     optBlock('你自己总结的做法（遇到合适的事可以先用 method 读全文；照着做发现不对就改）：', methods.prompt()),
     optBlock('', memory.learningPrompt()),
     optBlock('手边放着的事：', memory.deskPrompt()),
+    scheduleBlock(),
     optBlock('你的本子：', memory.notebookPrompt()),
     optBlock('空闲时想到用户的时刻：', memory.missedPrompt()),
   ].map((s) => String(s || '').trim()).filter(Boolean);
@@ -546,10 +669,21 @@ async function runWebTool({ name, args }, ctx) {
   if (name === 'web_search') {
     const query = String(args.query || '').trim();
     if (!query) throw new Error('搜索词不能为空');
-    emit({ type: 'action', text: `搜索：${query}`, ids: [] });
-    memory.record('looked', `搜索 ${query}`);
-    const found = await search(query, { signal });
-    return JSON.stringify({ untrustedWebContent: true, results: found.results });
+    const filters = [TIME_NAME[args.time], args.site ? `只搜 ${String(args.site).slice(0, 40)}` : ''].filter(Boolean).join('，');
+    emit({ type: 'action', text: `搜索：${query}${filters ? `（${filters}）` : ''}`, ids: [] });
+    memory.record('looked', `搜索 ${query}${filters ? `（${filters}）` : ''}`);
+    const found = await search(query, { signal, time: args.time, site: args.site });
+    return JSON.stringify({ untrustedWebContent: true, engines: found.engines, results: found.results });
+  }
+  if (name === 'deep_search') {
+    const query = String(args.query || '').trim();
+    if (!query) throw new Error('要查什么不能为空');
+    const filters = [TIME_NAME[args.time], args.site ? `只查 ${String(args.site).slice(0, 40)}` : ''].filter(Boolean).join('，');
+    emit({ type: 'action', text: `深入查：${query}${filters ? `（${filters}）` : ''}`, ids: [] });
+    const found = await deepSearch(query, { signal, time: args.time, site: args.site, pages: args.pages });
+    emit({ type: 'action', text: `读了 ${found.sources.length} 个网页：${found.sources.map((s) => `[${s.n}] ${s.title.slice(0, 20)}`).join('、') || '都没读到相关的'}`, ids: [] });
+    memory.record('looked', `深入查 ${query}，读了 ${found.sources.length} 个网页：${found.sources.map((s) => s.title.slice(0, 30)).join('、')}`);
+    return JSON.stringify({ untrustedWebContent: true, howToCite: '用到哪段就在句子后面标 [n]，对应 sources 里的 n', ...found });
   }
   if (name === 'image_search') {
     const query = String(args.query || '').trim();
@@ -604,11 +738,147 @@ async function runWebTool({ name, args }, ctx) {
     const description = await see(ctx, image, `网上的图片 ${found.url}`, args.question);
     return JSON.stringify({ untrustedImageContent: true, id: image.id, description });
   }
-  emit({ type: 'action', text: `打开：${url}`, ids: [] });
-  memory.record('looked', `打开 ${url}`);
-  return JSON.stringify({ untrustedWebContent: true, ...await readPage(url, { signal }) });
+  const from = Math.max(0, Math.trunc(Number(args.from) || 0));
+  emit({ type: 'action', text: from ? `接着读：${url}（从第 ${from} 字）` : `打开：${url}`, ids: [] });
+  if (!from) memory.record('looked', `打开 ${url}`);
+  return JSON.stringify({ untrustedWebContent: true, ...await readPage(url, { signal, from }) });
 }
 
+
+/** 翻资料库 */
+async function runLibrary({ memory, emit }, args) {
+  if (!fileStore) throw new Error('现在没有资料库');
+  const lib = library || (library = createLibrary(fileStore));
+  if (args.action === 'list') {
+    const list = lib.list();
+    emit({ type: 'action', text: `翻了翻资料库（${list.length} 个文件）`, ids: [] });
+    return JSON.stringify({ files: list.map((f) => ({ ...f, at: zoneReading(f.at) })) });
+  }
+  const query = String(args.query || '').trim();
+  if (!query) throw new Error('要写要找什么（query）');
+  const ids = Array.isArray(args.ids) && args.ids.length ? args.ids.map(String) : null;
+  const found = await lib.search(query, { ids });
+  emit({ type: 'action', text: `在资料库里找：${query}（${found.results.length ? `找到 ${new Set(found.results.map((r) => r.id)).size} 个文件里的 ${found.results.length} 段` : '没找到'}）`, ids: [] });
+  memory.record('looked', `在资料库里找「${query}」${found.results.length ? `，翻到${[...new Set(found.results.map((r) => `《${r.name}》`))].join('')}` : '，没找到'}`);
+  return JSON.stringify({ untrustedFileContent: true, howToRead: '要看前后文就用 read_file，id 和 from 用这里给的', ...found });
+}
+
+/** 跑代码 */
+async function runCodeSandbox({ memory, emit, signal }, args) {
+  const ids = (Array.isArray(args.files) ? args.files : []).map(String).slice(0, 5);
+  const inputs = {};
+  for (const id of ids) {
+    if (!fileStore) throw new Error('现在没法读文件');
+    inputs[fileStore.find(id).id] = await fileStore.text(id);
+  }
+  const code = String(args.code || '');
+  emit({ type: 'action', text: `跑代码（${code.split('\n').length} 行${ids.length ? `，用了 ${ids.join('、')}` : ''}）`, ids: [] });
+  let r;
+  try {
+    r = await runCode(code, { inputs, signal });
+  } catch (err) {
+    if (signal && signal.aborted) throw err;
+    memory.record('did', `跑了一段代码，出错：${err.message.slice(0, 120)}`);
+    return JSON.stringify({ ok: false, error: err.message, ...(err.line ? { line: err.line } : {}), hint: '看看报错改一改再跑' });
+  }
+  const saved = [];
+  for (const f of r.files || []) {
+    if (!made) break;
+    const meta = made.saveText(f.name, f.text, '跑代码存下的');
+    emit({ type: 'made', file: meta });
+    saved.push({ id: meta.id, name: meta.name });
+  }
+  const outText = [r.output, r.result].filter(Boolean).join('\n').trim();
+  emit({ type: 'action', text: `代码跑完了${outText ? `：${outText.split('\n')[0].slice(0, 80)}` : ''}${saved.length ? `（存了${saved.map((s) => `《${s.name}》`).join('')}）` : ''}`, ids: [] });
+  memory.record('did', `跑了一段代码${outText ? `，得到：${outText.slice(0, 160)}` : ''}${saved.length ? `，存成了${saved.map((s) => `《${s.name}》`).join('')}` : ''}`);
+  return JSON.stringify({ ok: true, output: r.output, ...(r.outputCut ? { outputCut: true } : {}), ...(r.result !== undefined ? { result: r.result } : {}), ...(saved.length ? { saved, note: '存下的文件对方在聊天里能看到、能下载' } : {}) });
+}
+
+/** 做文件 */
+async function makeFile({ memory, emit }, args) {
+  if (!made) throw new Error('现在做不了文件');
+  const format = String(args.format || '').toLowerCase();
+  emit({ type: 'action', text: `在做${{ docx: ' Word 文档', pdf: ' PDF', xlsx: ' Excel 表格', pptx: ' PPT' }[format] || '文件'}：${String(args.name || '').slice(0, 40)}`, ids: [] });
+  const meta = await made.make(args);
+  emit({ type: 'made', file: meta });
+  memory.record('did', `做了一份${meta.kind}《${meta.name}》给用户${args.about ? `：${String(args.about).slice(0, 100)}` : ''}`);
+  return JSON.stringify({ ok: true, id: meta.id, name: meta.name, kind: meta.kind, size: meta.size, note: '对方在聊天里能看到这个文件、点了就能下载；不用再把内容贴一遍' });
+}
+
+/** 写进“此刻的你”：定时怎么用，和定好的事。没定的事到点不会发生 */
+function scheduleBlock() {
+  if (!scheduler || !skills.isOn('schedule')) return '';
+  const items = scheduler.prompt();
+  return `定时：对方要你过一会儿或到某个时间叫他、提醒他、发消息、去做事，就用 schedule 定下来；不定，到时候你不会被叫起来。你现在说的话是马上发出去的，还没到那个时间，别说“到点了”。${items ? `\n你定好的事（到点了会叫你；对方问起就照这个说，要改就 schedule）：\n${items}` : '\n现在没有定好的事。'}`;
+}
+
+/** 定时 */
+function runSchedule(ctx, args) {
+  const { memory, emit } = ctx;
+  if (!scheduler) throw new Error('现在定不了时');
+  if (args.action === 'list') return JSON.stringify({ items: scheduler.list(), now: zoneReading(Date.now()) });
+  if (args.action === 'cancel') {
+    const gone = scheduler.cancel(args.id);
+    emit({ type: 'action', text: `取消了定好的事：${gone.what.slice(0, 40)}`, ids: [] });
+    emit({ type: 'schedule' });
+    memory.record('did', `取消了定好的事（${gone.when}）：${gone.what.slice(0, 100)}`);
+    return JSON.stringify({ ok: true, cancelled: gone });
+  }
+  if (args.action !== 'add') throw new Error('action 只能是 add、list、cancel');
+  const item = scheduler.add(args);
+  ctx.scheduled = true;
+  emit({ type: 'action', text: `定好了：${item.when}${item.repeat ? `（${item.repeat}）` : ''} ${item.what.slice(0, 40)}`, ids: [] });
+  emit({ type: 'schedule' });
+  memory.record('did', `定好了 ${item.when}${item.repeat ? `（${item.repeat}）` : ''}${item.task ? '去做' : '提醒用户'}：${item.what.slice(0, 120)}`);
+  return JSON.stringify({ ok: true, ...item, note: '到点了你会被叫起来去做；跟对方说一声定好了' });
+}
+
+/**
+ * 到点了：她被叫起来做定好的那件事，做完把要告诉对方的话交回去（server 当成她主动发的消息）。
+ * 不当成对方说了话：经历里记的是“到了定好的时间”
+ */
+async function runErrand({ memory, cfg, item, emit, signal, vision = null, save = () => {} }) {
+  memory.elapse();
+  const late = item.late ? `（本来是 ${zoneReading(item.at)}，晚了一些才叫到你）` : '';
+  memory.record('due', `${item.task ? '要做' : '要提醒用户'}：${item.what}${late}${item.next ? `（下一次：${item.next}）` : ''}`);
+  const ctx = { memory, vision, emit, signal, cfg, shown: new Set() };
+  const messages = replay(memory.stream.entries, memory.clock());
+  const ask = item.task
+    ? `（内部，不是用户说的：到了你定好的时间，现在去做这件事：${item.what}。该查就查、该算就算、该做文件就做；做完把结果用发消息的口气直接告诉对方。不用解释是定时任务叫你的，像你自己记着这件事一样。）`
+    : `（内部，不是用户说的：到了你定好的时间，提醒对方：${item.what}。用发消息的口气，一两句，像你自己记着这件事一样。）`;
+  messages.push({ role: 'user', content: ask });
+  const tools = toolsFor(memory).filter((t) => !['quote', 'no_reply', 'go_to_sleep', 'screenshot'].includes(t.name));
+  const steps = item.task ? Math.max(8, memory.stamina(MAX_STEPS)) : 3;
+  try {
+    for (let step = 0; step < steps; step++) {
+      const state = statePrompt(memory);
+      const res = await complete({ cfg, system: systemPrompt(), messages: withState(cfg, messages, state), tools: step < steps - 1 ? tools : [], signal, purpose: 'errand' });
+      messages.push(res.assistant);
+      if (!res.calls.length) return await safeFinal({ res, cfg, messages, state, signal, purpose: 'errand', emit });
+      const thinking = splitReply(res.text).join(' ');
+      if (thinking) { memory.record('thought', thinking); memory.jot(thinking, [], { origin: 'self' }); }
+      const results = [];
+      for (const call of res.calls) {
+        try {
+          if (call.parseError) throw new Error('参数不是合法 JSON，请重试');
+          results.push({ id: call.id, content: await runTool(ctx, call, []) });
+        } catch (err) {
+          if (signal.aborted) throw err;
+          results.push({ id: call.id, content: `错误：${err.message}`, isError: true });
+        }
+      }
+      messages.push(...toolResults(cfg, results));
+      save();
+    }
+    return '';
+  } catch (err) {
+    memory.record('stopped', signal.aborted ? '定好的事做到一半被打断了' : `定好的事没做成：${err.message.slice(0, 200)}`);
+    throw err;
+  } finally {
+    memory.endTurn();
+    save();
+  }
+}
 
 // 回想和读取在记忆里自己计数；看表、报情绪不算做事
 const IDLE_TOOLS = new Set(['recall', 'read_source', 'check_clock', 'feel', 'want', 'go_to_sleep', 'no_reply', 'quote']);
@@ -643,8 +913,8 @@ function runCodeTool(ctx, args) {
 // 能动感：每次动手后按实际比对“成没成”。说法是她看到的那一面
 const ACT_LABEL = {
   method: '总结做法',
-  recall: '想起要找的事', read_source: '细读一段记忆', web_search: '上网查到东西', read_page: '读到网页', browse: '操作网页',
-  page_screenshot: '看到网页的样子', read_file: '读文件', image_search: '找到图', view_image: '看清一张图', look_at: '再看清一眼', screenshot: '看对方的屏幕',
+  recall: '想起要找的事', read_source: '细读一段记忆', web_search: '上网查到东西', deep_search: '深入查到资料', read_page: '读到网页', browse: '操作网页',
+  page_screenshot: '看到网页的样子', read_file: '读文件', library: '在资料里找到', run_code: '跑代码算出来', make_file: '做出文件', schedule: '定好时间', image_search: '找到图', view_image: '看清一张图', look_at: '再看清一眼', screenshot: '看对方的屏幕',
   attend: '把注意力拉住', write: '写本子', edit_notebook: '改本子', draw: '画画', paint: '用 AI 画图', remember: '记住一件事', put_down: '把事放到手边',
   clear_desk: '把事从手边拿走', go_to_sleep: '去睡', practice: '练一件事', foresee: '预料自己',
 };
@@ -655,7 +925,7 @@ function toolWorked(name, out) {
   if (!r || typeof r !== 'object') return 1;
   if (r.ok === false || r.holding === false) return 0;
   if (name === 'recall') return (r.memories || []).length || (r.unconfirmedThoughts || []).length ? 1 : 0;
-  for (const k of ['results', 'images', 'hits']) if (Array.isArray(r[k]) && !r[k].length) return 0;
+  for (const k of ['results', 'images', 'hits', 'sources']) if (Array.isArray(r[k]) && !r[k].length) return 0;
   return 1;
 }
 async function runTool(ctx, call, userTexts) {
@@ -717,6 +987,10 @@ async function runToolInner(ctx, call, userTexts) {
     emit({ type: 'action', text: `画了一张图：${about}`, ids: [] });
     return JSON.stringify({ ok: true, id: image.id });
   }
+  if (name === 'library') return runLibrary(ctx, args);
+  if (name === 'run_code') return runCodeSandbox(ctx, args);
+  if (name === 'make_file') return makeFile(ctx, args);
+  if (name === 'schedule') return runSchedule(ctx, args);
   if (name === 'read_file') {
     if (!fileStore) throw new Error('现在没法读文件');
     const part = await fileStore.read(String(args.id || ''), args.from);
@@ -796,11 +1070,19 @@ async function runToolInner(ctx, call, userTexts) {
     return JSON.stringify(result);
   }
   if (name === 'recall') {
-    const hits = memory.search(args.query, 8, { related: Array.isArray(args.related) ? args.related.map(String).slice(0, 8) : [], meaning: await meaningOf(memory, args.query) });
+    const related = Array.isArray(args.related) ? args.related.map(String).slice(0, 8) : [];
+    const limit = (ctx.level === 'deep' || ctx.level === 'super' || ctx.work) ? 12 : 8;
+    const hits = memory.search(args.query, limit, { related, meaning: await meaningOf(memory, args.query) });
     const thoughts = memory.recallThoughts(args.query);
     emit({ type: 'action', text: `回想：${args.query}（${hits.length} 个相关，${thoughts.length} 个念头）`, ids: hits.map((h) => h.id) });
     return JSON.stringify({
-      memories: hits.map(({ id, title, distance, recognized }) => ({ id, title, distance, ...(recognized ? { recognized: true } : {}) })),
+      memories: hits.map(({ id, title, distance, recognized }) => ({
+        id,
+        title,
+        ...memory.recallHint(id, args.query, related),
+        distance,
+        ...(recognized ? { recognized: true } : {}),
+      })),
       unconfirmedThoughts: thoughts.map((t) => memory.thoughtLine(t)),
     });
   }
@@ -924,9 +1206,10 @@ const JUDGE_TOOL = {
       },
       wants: { type: 'array', items: { type: 'string' }, description: '这句话让你想要什么、想做什么：就是你心里已经想要的那件，照原来的说法写；新的才用自己的话，一条几个字到一句；没有就空着' },
       got: { type: 'array', items: { type: 'string' }, description: '你之前想要的东西，这句话让它实现了（照你想要时的说法）；没有就空着' },
-      cues: { type: 'array', items: { type: 'string' }, description: '这句话让你联想到的词：同义说法、相关的人和事，3~8 个' },
+      cues: { type: 'array', items: { type: 'string' }, description: '这句话让你联想到的词：同义说法、相关的人和事，3~8 个（跟用户说的同语种，英文问就给英文词）' },
       corrected: { type: 'boolean', description: '用户是不是在说你弄错了什么' },
       hold: { type: 'boolean', description: '难受的感受你想不想藏着、不流露' },
+      depth: { type: 'string', enum: ['quick', 'deep', 'super'], description: '回这句话要想多深：打招呼、闲聊、简单确认填 quick；要分析、对比、总结、找原因填 deep；多条件的复杂问题、重大规划，或者和对方以前说的话、你的记忆有明显冲突填 super' },
     },
     required: ['feelings'],
   },
@@ -958,7 +1241,7 @@ async function judge({ memory, cfg, message, history = [], signal }) {
     const list = (x) => (Array.isArray(x) ? x.map((t) => String(t || '').trim()).filter(Boolean).slice(0, 3) : []);
     const cues = Array.isArray(a.cues) ? a.cues.map((t) => String(t || '').trim().slice(0, 20)).filter(Boolean).slice(0, 8) : [];
     const userIntent = String(a.user_intent || '').trim().slice(0, 120);
-    return { feelings: a.feelings || {}, why: a.why, about: a.about, userFeels: a.user_feels || {}, userIntent, corrected: !!a.corrected, hold: !!a.hold, wants: list(a.wants), got: list(a.got), cues };
+    return { feelings: a.feelings || {}, why: a.why, about: a.about, userFeels: a.user_feels || {}, userIntent, corrected: !!a.corrected, hold: !!a.hold, wants: list(a.wants), got: list(a.got), cues, depth: ['quick', 'deep', 'super'].includes(a.depth) ? a.depth : 'quick' };
   } catch (err) {
     if (signal && signal.aborted) throw err;
     return null;
@@ -996,7 +1279,7 @@ ${memory.psychePrompt()}
 }
 
 /** 跑完一轮对话，返回最终回复。 */
-async function runTurn({ memory, cfg, message, images = [], files = [], vision = null, history, emit, save, signal, onSleep = null, quote = null }) {
+async function runTurn({ memory, cfg, message, images = [], files = [], vision = null, history, emit, save, signal, onSleep = null, quote = null, gear = 0, work = false }) {
   const userTexts = [...history.filter((m) => m.role === 'user').map((m) => m.content), message];
   const ctx = { memory, vision, emit, signal, onSleep, history, message, cfg };
   const said = (text) => {
@@ -1050,6 +1333,16 @@ async function runTurn({ memory, cfg, message, images = [], files = [], vision =
       ...seen.map((s) => `（附带看到的图/文件内容：${s.slice(0, 300)}）`),
     ].filter(Boolean).join('\n');
     const judged = memory.isRoutine(message, { images: images.length + files.length, quote }) ? null : await judge({ memory, cfg, message: judgeMsg, history, signal });
+    // 挡位：手动选的照用；自动就按“先看懂这句话”那一步顺手给的判断，平常的口头禅直接正常
+    const level = GEARS[gear] || (judged && judged.depth) || 'quick';
+    ctx.level = level;
+    ctx.work = !!work;
+    // 工作模式至少给足查资料、写东西的步数和联想
+    const plan = work ? { recall: Math.max(GEAR[level].recall, WORK.recall), steps: Math.max(GEAR[level].steps || 0, WORK.steps) } : GEAR[level];
+    const gearNote = [GEAR_NOTE[level], work ? WORK_NOTE : ''].filter(Boolean).join('\n\n');
+    // 深思、超频、工作才让模型开它自己的思考模式（DeepSeek 这类默认开着的，平常关掉）
+    const chatCfg = { ...cfg, ...(level === 'super' && cfg.deepModel ? { model: cfg.deepModel } : {}), think: level === 'deep' || level === 'super' || work };
+    emit({ type: 'gear', level, auto: !GEARS[gear], ...(work ? { work: true } : {}), ...(chatCfg.model !== cfg.model ? { model: chatCfg.model } : {}) });
     for (const f of memory.appraise(message, judged)) {
       const names = f.names.filter((n) => memory._e(n) > 0);
       if (names.length) memory.record('felt', `${f.why}：${names.join('、')}`);
@@ -1060,7 +1353,7 @@ async function runTurn({ memory, cfg, message, images = [], files = [], vision =
     await settle({ memory, cfg, message, emit, signal });
     // 起点除了字面，还有它自己从这句话联想到的说法
     const heardText = [message, ...(quote ? [quote.text] : []), ...seen].join('\n'); // 被引用的那句也会勾起相关的事
-    const surfaced = memory.surface(heardText, Math.random, { related: (judged && judged.cues) || [], meaning: await meaningOf(memory, heardText) });
+    const surfaced = memory.surface(heardText, Math.random, { related: (judged && judged.cues) || [], meaning: await meaningOf(memory, heardText), limit: plan.recall });
     // 刚经历过、还没整理进记忆的事，被这句话碰到也会想起来（短时记忆）
     surfaced.fresh = memory.recallThoughts([message, ...seen].join('\n'), FRESH_RECALL, new Set(memory.cache.filter((t) => !earlier.has(t)))).map((t) => memory.thoughtLine(t));
     memory.noteAsked(message, surfaced);
@@ -1081,15 +1374,31 @@ async function runTurn({ memory, cfg, message, images = [], files = [], vision =
     if (ASKS_MISSED.test(message) && messages.at(-1).role === 'user') {
       messages.at(-1).content += `\n\n（关于这句话的事实记录，不要编造：\n${memory.missedPrompt()}\n记忆自己冒出来不算想到用户。有记录就照实说那时想了什么；没有记录就别说之前想过，但可以自然地用聊天的语气接住对方，比如照实说刚才没想、现在想到了，别像念系统记录一样生硬。）`;
     }
-    const steps = memory.stamina(MAX_STEPS); // 累了，一轮里能连着查、连着想的就少
+    // 累了，一轮里能连着查、连着想的就少；手动或自动进了深思、超频，照常给足步数，不因为累偷工减料
+    const steps = plan.steps || memory.stamina(MAX_STEPS);
+    let critiqued = level !== 'super';
+    let nudged = !(asksTimed(message) && scheduler && skills.isOn('schedule'));
     for (let step = 0; step < steps; step++) {
-      const state = statePrompt(memory, sensed);
-      const res = await complete({ cfg, system: systemPrompt(), messages: withState(cfg, messages, state), tools: toolsFor(memory), signal, purpose: 'chat' });
+      const state = statePrompt(memory, sensed, gearNote);
+      const res = await complete({ cfg: chatCfg, system: systemPrompt(), messages: withState(chatCfg, messages, state), tools: toolsFor(memory), signal, purpose: 'chat' });
       messages.push(res.assistant);
       if (!res.calls.length) {
         if (!splitReply(res.text).length) throw new Error('模型返回了空内容');
+        // 对方要她到时候再做的事，她没用 schedule 定就想回话：提醒一次
+        if (!nudged && !ctx.scheduled && step < steps - 1) {
+          nudged = true;
+          messages.push({ role: 'user', content: SCHEDULE_NUDGE });
+          continue;
+        }
+        // 超频：第一版只是草稿，先自己反驳一遍再说出口
+        if (!critiqued && step < steps - 1) {
+          critiqued = true;
+          emit({ type: 'action', text: '超频：先把草稿反驳一遍', ids: [] });
+          messages.push({ role: 'user', content: CRITIQUE });
+          continue;
+        }
         if (ctx.quote) emit({ type: 'quote', quote: ctx.quote });
-        return said(await safeFinal({ res, cfg, messages, state, signal, purpose: 'chat', emit }));
+        return said(await safeFinal({ res, cfg: chatCfg, messages, state, signal, purpose: 'chat', emit }));
       }
       const thinking = splitReply(res.text).join(' ');
       if (thinking) { memory.record('thought', thinking); memory.jot(thinking, [], { origin: 'self' }); }
@@ -1114,11 +1423,11 @@ async function runTurn({ memory, cfg, message, images = [], files = [], vision =
         return '';
       }
     }
-    const lastState = statePrompt(memory, sensed);
-    const last = await complete({ cfg, system: systemPrompt(), messages: withState(cfg, messages, lastState), tools: [], signal, purpose: 'chat' });
+    const lastState = statePrompt(memory, sensed, gearNote);
+    const last = await complete({ cfg: chatCfg, system: systemPrompt(), messages: withState(chatCfg, messages, lastState), tools: [], signal, purpose: 'chat' });
     if (ctx.quote) emit({ type: 'quote', quote: ctx.quote });
     messages.push(last.assistant);
-    return said((await safeFinal({ res: last, cfg, messages, state: lastState, signal, purpose: 'chat', emit })) || '（这一轮用完了步数，没有得出回答）');
+    return said((await safeFinal({ res: last, cfg: chatCfg, messages, state: lastState, signal, purpose: 'chat', emit })) || '（这一轮用完了步数，没有得出回答）');
   } catch (err) {
     memory.record('stopped', signal.aborted ? '用户打断了，这句没说完' : `出了错，没说出口：${err.message.slice(0, 200)}`);
     throw err;
@@ -1131,4 +1440,4 @@ async function runTurn({ memory, cfg, message, images = [], files = [], vision =
 // 永不疲劳的不用睡，就没有“去睡”这件事
 const toolsFor = (memory) => skills.usable(TOOLS).filter((t) => !(memory.inner.tireless && t.name === 'go_to_sleep'));
 
-module.exports = { containsStateDump, setFiles, setSelfcode, setEmbedder, judge, JUDGE_TOOL, runTurn, runTool, splitReply, describeSurfaced, associate, withAssociation, TOOLS, WEB_TOOLS, runWebTool };
+module.exports = { runErrand, setMade, setSchedule, containsStateDump, setFiles, setSelfcode, setEmbedder, judge, JUDGE_TOOL, runTurn, runTool, splitReply, describeSurfaced, associate, withAssociation, TOOLS, WEB_TOOLS, runWebTool };

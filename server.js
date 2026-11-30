@@ -9,13 +9,15 @@ const crypto = require('crypto');
 const { exec } = require('child_process');
 const { Memory, RULES: MEMORY_RULES } = require('./src/memory');
 const { structuredJSON } = require('./src/export');
-const { runTurn, splitReply, setSelfcode, setEmbedder, setFiles, TOOLS } = require('./src/agent');
+const { runTurn, runErrand, splitReply, setSelfcode, setEmbedder, setFiles, setMade, setSchedule, TOOLS } = require('./src/agent');
+const { createMade } = require('./src/made');
+const { createSchedule } = require('./src/schedule');
 const { createFiles } = require('./src/files');
 const { createSelfcode, nodeTests } = require('./src/selfcode');
 const { createEmbedder } = require('./src/embed');
 const { createWorld } = require('./src/inworld');
 const { complete, listModels, onUsage, setWorld } = require('./src/llm');
-const { runSleep, runTidy } = require('./src/sleep');
+const { runSleep, runTidy, TIDY_MIN } = require('./src/sleep');
 const { SLEEP } = require('./src/clock');
 const sound = require('./src/sound');
 const extra = require('./src/extra');
@@ -68,7 +70,7 @@ const FILES = {
   memory: 'memory', config: 'config', ownConfig: 'ownConfig', modelConfig: 'model-config', history: 'history',
   archive: 'history-archive', stream: 'stream', usage: 'usage', embeddings: 'embeddings', skills: 'skills',
   prompt: 'prompt', body: 'body', ui: 'ui', methods: 'methods', proposals: 'selfcode-proposals', streamReset: 'stream-reset', archiveReset: 'archive-reset',
-  zone: 'zone', channels: 'channels',
+  zone: 'zone', channels: 'channels', schedule: 'schedule',
 };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.png': 'image/png', '.woff2': 'font/woff2' };
 
@@ -87,8 +89,15 @@ const zone = require('./src/zone');
 zone.setZone(load(FILES.zone, {}).name);
 // 对方发来的文件：文字存在数据库里
 const files = await createFiles({ db: DB, collection: COLLECTIONS.state, pdfRoot: path.join(__dirname, 'tools', 'files') });
+require('./src/web').setPdfRoot(path.join(__dirname, 'tools', 'files')); // 网上的 PDF 也用这套读
 setFiles(files);
 const MAX_FILES = 3;
+// 她做出来交给对方的文件（Word、Excel、PPT、PDF……）：存在数据目录里；PDF 要用浏览器印
+const made = createMade({ dir: path.join(DATA, 'made'), pdf: require('./src/snapshot').findBrowser() ? (() => { let b = null; return (html) => (b || (b = require('./src/browser').createBrowser())).pdf(html); })() : null });
+setMade(made);
+// 定好的事：到点了叫她起来做
+const scheduler = createSchedule({ items: load(FILES.schedule, []), saved: (items) => store(FILES.schedule, items) });
+setSchedule(scheduler);
 // 她对外能做的事，对方可以在设置里开关
 const skills = require('./src/skills');
 const serverHas = []; // 这台服务器有的条件
@@ -218,6 +227,7 @@ applyBody();
 const vision = createVision({ dir: path.join(DATA, 'images'), getConfig: () => config, getMemory: () => memory, sight: process.env.VISION_SOCKET ? require('./src/see-local').sightClient(process.env.VISION_SOCKET) : null });
 let running = null;
 let sleeping = null;
+let errand = null; // 到点了在做定好的事
 // 睡觉只看困不困：困了（或困过头了）就去睡，不看多久没人说话；太激动、或正在傍晚最清醒那段时，困了也睡不着（困过头了照样睡）
 const sleepDue = () => memory.exhausted() || (memory.inner.tired() && !memory.sleepBlocked());
 let musing = null;
@@ -274,6 +284,7 @@ const view = () => ({ ...memory.snapshot(), sleeping: !!sleeping, free: freeTime
 
 // 她此刻在干什么：聊天框里她那边的小提示
 const DOING = {
+  deep_search: '在深入查资料', library: '在翻资料', run_code: '在算东西', make_file: '在做文件', schedule: '在定时间',
   web_search: '在网上查东西', image_search: '在网上找图', read_page: '在看网页', page_screenshot: '在看网页长什么样', browse: '在逛网页', view_image: '在看图', look_at: '在看图',
   screenshot: '在看屏幕', check_clock: '在看时间', jot: '在记一个念头', put_down: '在记下要做的事', clear_desk: '在收拾手边的事',
   draw: '在画画', write: '在写东西', read_notebook: '在翻本子', edit_notebook: '在改本子', feel: '在体会自己的感受', want: '在想自己想要什么', believe: '在想事情', attend: '在把注意力放到一件事上', foresee: '在琢磨自己', settle: '在想事情',
@@ -352,7 +363,7 @@ function commit() {
 }
 
 function startSleep() {
-  if (memory.inner.tireless || sleeping || running || musing || tidying) return false;
+  if (memory.inner.tireless || sleeping || running || musing || tidying || errand) return false;
   const controller = new AbortController();
   sleeping = { controller };
   memory.inner.fallAsleep(Date.now());
@@ -399,7 +410,7 @@ async function wake() {
   await sleeping.promise;
 }
 function startMuse({ manual = false } = {}) {
-  if (musing || sleeping || running || tidying || !config.baseUrl || !config.model) return false;
+  if (musing || sleeping || running || tidying || errand || !config.baseUrl || !config.model) return false;
   if (!Object.keys(memory.sources).length || (!manual && !memory.museAllowed(MUSE_DAILY))) return false;
   const controller = new AbortController();
   musing = { controller };
@@ -409,19 +420,10 @@ function startMuse({ manual = false } = {}) {
       trimHistory();
       store(FILES.history, history);
     }
+    if (e.type === 'made') keepMade(e.file);
     broadcast(e);
   };
-  const speak = (text) => {
-    const parts = splitReply(text);
-    if (!parts.length) return;
-    for (const part of parts) {
-      memory.record('said', part, { proactive: true });
-      history.push({ role: 'assistant', content: part, proactive: true, at: Date.now() });
-    }
-    trimHistory();
-    store(FILES.history, history);
-    broadcast({ type: 'spoke', parts });
-  };
+  const speak = speakOut;
   freeTime = true;
   setDoing('在自己待着');
   commit();
@@ -438,13 +440,78 @@ function startMuse({ manual = false } = {}) {
     });
   return true;
 }
+/** 交给你的文件：聊天记录里只留这几样 */
+function madeCard(m) {
+  return { id: m.id, name: m.name, kind: m.kind, size: m.size };
+}
+/** 不是聊天时做出来的文件，单独放进聊天记录 */
+function keepMade(file) {
+  history.push({ role: 'assistant', content: '', made: [madeCard(file)], proactive: true, at: Date.now() });
+  trimHistory();
+  store(FILES.history, history);
+}
+/** 她主动说的话（自己的时间里、定好的事做完）：进经历、进聊天记录、推给页面 */
+function speakOut(text) {
+  const parts = splitReply(text);
+  if (!parts.length) return;
+  for (const part of parts) {
+    memory.record('said', part, { proactive: true });
+    history.push({ role: 'assistant', content: part, proactive: true, at: Date.now() });
+  }
+  trimHistory();
+  store(FILES.history, history);
+  broadcast({ type: 'spoke', parts });
+}
+// 到点了：叫醒她（像闹钟）、停下自己的事，去做定好的那件，做完主动告诉你。你正在跟她说话就等这句说完
+async function runDueErrands() {
+  if (errand || running) return;
+  if (!scheduler.nextAt() || scheduler.nextAt() > Date.now()) return;
+  let cantThink = !config.baseUrl || !config.model;
+  if (cantThink) { // 想不了事：提醒照样按时说一句，要做的事说明没做成
+    for (const item of scheduler.takeDue()) speakOut(item.task ? `到了定好的时间要做：${item.what}。现在没法做（没有可用的模型或今天的用量到了），这次没做成` : `提醒你：${item.what}`);
+    broadcast({ type: 'schedule' });
+    return;
+  }
+  const controller = new AbortController();
+  errand = { controller };
+  errand.promise = (async () => {
+    await wake();
+    await stopTidy();
+    await stopMuse();
+    for (const item of scheduler.takeDue()) {
+      if (controller.signal.aborted) break;
+      setDoing(item.task ? '在做定好的事' : '到点了，来提醒你');
+      broadcast({ type: 'action', text: `到点了：${item.what.slice(0, 60)}`, ids: [] });
+      try {
+        const reply = await runErrand({
+          memory, cfg: config, item, vision, signal: controller.signal, save: commit,
+          emit: (e) => { if (showsInChat(e)) { history.push({ role: 'assistant', content: '', images: [e.id], proactive: true, at: Date.now() }); trimHistory(); store(FILES.history, history); } if (e.type === 'made') keepMade(e.file); broadcast(e); },
+        });
+        speakOut(reply || (item.task ? '' : `提醒你：${item.what}`));
+      } catch (err) {
+        if (!controller.signal.aborted) {
+          broadcast({ type: 'action', text: `定好的事没做成：${err.message}`, ids: [] });
+          if (!item.task) speakOut(`提醒你：${item.what}`); // 模型出错也要把提醒送到
+        }
+      }
+      broadcast({ type: 'schedule' });
+    }
+  })().finally(() => {
+    errand = null;
+    setDoing('');
+    needsTidy = true;
+    commit();
+  });
+}
+setInterval(() => { runDueErrands().catch(() => {}); }, 20000).unref();
+
 async function stopMuse() {
   if (!musing) return;
   musing.controller.abort();
   await musing.promise;
 }
 function startWindDown() {
-  if (musing || sleeping || running || tidying || !config.baseUrl || !config.model) return false;
+  if (musing || sleeping || running || tidying || errand || !config.baseUrl || !config.model) return false;
   needsWindDown = false;
   if (!memory.museAllowed(MUSE_DAILY)) return false;
   const controller = new AbortController();
@@ -466,13 +533,20 @@ function startWindDown() {
 // ---------- 永不疲劳：不睡觉，念头攒下就整理；睡眠里其余的整理每过一天醒着做一次 ----------
 let tidying = null;
 let needsTidy = false;
+let lastTidyAt = 0;
 const DEEP_EVERY_MS = 24 * 3600000;
+const TIDY_COOLDOWN_MS = 10 * 60 * 1000;
 const tidyDeepDue = () => Date.now() - (memory.psyche.sleptAt || 0) >= DEEP_EVERY_MS;
 function startTidy() {
-  if (!memory.inner.tireless || tidying || sleeping || running || musing) return false;
+  if (!memory.inner.tireless || tidying || sleeping || running || musing || errand) return false;
   const deep = tidyDeepDue();
+  if (!deep) {
+    if (memory.cache.length < TIDY_MIN) { needsTidy = false; return false; }
+    if (memory.cache.length < 40 && Date.now() - lastTidyAt < TIDY_COOLDOWN_MS) return false;
+  }
   if (!memory.cache.length && !deep) { needsTidy = false; return false; }
   needsTidy = false;
+  lastTidyAt = Date.now();
   const controller = new AbortController();
   tidying = { controller };
   const ready = config.baseUrl && config.model;
@@ -554,6 +628,7 @@ const publicConfig = () => ({
   format: config.format,
   baseUrl: config.baseUrl,
   model: config.model,
+  deepModel: config.deepModel || '', // 超级大脑用的模型（可选，同一家服务商）
   hasKey: !!config.apiKey,
   keyHint: config.apiKey ? `…${config.apiKey.slice(-4)}` : '',
   ready: !!(config.baseUrl && config.model),
@@ -566,6 +641,8 @@ const publicConfig = () => ({
     hasKey: !!(config.vision && config.vision.apiKey),
     keyHint: config.vision && config.vision.apiKey ? `…${config.vision.apiKey.slice(-4)}` : '',
   },
+  // 搜索 API（可选）：填了 Tavily，上网搜索时多一家
+  search: { tavily: !showSearch() ? { show: false } : { show: true, hasKey: !!searchKeys.tavily, canEdit: canEditSearch(), siteWide: siteWideSearch(), ...(SEARCH_ENV ? { fromEnv: true } : {}), keyHint: searchKeys.tavily && canEditSearch() ? `…${searchKeys.tavily.slice(-4)}` : '' } },
   // 画图模型（可选）：她用「用 AI 画图」时用
   paint: {
     format: 'openai',
@@ -577,6 +654,33 @@ const publicConfig = () => ({
   },
 });
 const paintReady = () => !!(config.paint && config.paint.baseUrl && config.paint.model);
+// 搜索 API 的 Key（Tavily）：所有人共用一份
+const SEARCH_ENV = String(process.env.TAVILY_API_KEY || '').trim();
+const SEARCH_STORE = CONFIG_COLLECTION;
+let searchKeys = { tavily: '' };
+async function loadSearchKeys() {
+  let tavily = SEARCH_ENV;
+  if (!tavily) {
+    const doc = await DB.get(SEARCH_STORE, 'search-keys').catch(() => null);
+    const saved = (doc && doc.data) || {};
+    tavily = String(saved.tavily || '');
+  }
+  searchKeys = { tavily };
+  require('./src/web').setSearchKeys(searchKeys);
+}
+async function saveSearchKeys(next) {
+  const tavily = next.tavily;
+  if (tavily) await DB.put(SEARCH_STORE, 'search-keys', { tavily, at: Date.now() });
+  else await DB.del(SEARCH_STORE, 'search-keys');
+  searchKeys = { tavily: next.tavily };
+  require('./src/web').setSearchKeys(searchKeys);
+}
+// 这个页面能不能改搜索 API：没用环境变量时才能改
+const canEditSearch = () => !SEARCH_ENV;
+const siteWideSearch = () => false;
+const showSearch = () => true;
+await loadSearchKeys();
+setInterval(() => { loadSearchKeys().catch(() => {}); }, 60000).unref(); // 别处改了，这边也跟着换
 const PAINT_SIZE = /^\d{3,4}x\d{3,4}$/;
 
 /** 表单里正在填的这套设置（还没存）：没填新密钥时，只有地址没变才沿用已存的密钥。 */
@@ -640,6 +744,27 @@ const routes = {
     return { since, total, by };
   },
   'GET /api/drawings': () => ({ drawings: drawings() }),
+  // 资料库：你发给她的所有文件
+  'GET /api/library': () => ({ files: files.list().sort((a, b) => b.at - a.at).map(({ id, name, kind, chars, at, cut }) => ({ id, name, kind, chars, at, ...(cut ? { cut: true } : {}) })) }),
+  async 'POST /api/library/delete'(body) {
+    let meta;
+    try { meta = await files.remove(String(body.id || '')); } catch (err) { throw Object.assign(err, { status: 404 }); }
+    memory.record('changed', `用户从资料库里删掉了文件《${meta.name}》（${meta.id}），你再也读不到它了`);
+    commit();
+    return { ok: true };
+  },
+  // 定好的事
+  'GET /api/schedule': () => ({ items: scheduler.list() }),
+  async 'POST /api/schedule/cancel'(body) {
+    let gone;
+    try { gone = scheduler.cancel(String(body.id || '')); } catch (err) { throw Object.assign(err, { status: 404 }); }
+    memory.record('changed', `用户取消了你定好的事（${gone.when}）：${gone.what.slice(0, 100)}`);
+    commit();
+    broadcast({ type: 'schedule' });
+    return { ok: true };
+  },
+  // 她交给你的文件
+  'GET /api/made': () => ({ files: made.list() }),
   async 'POST /api/sleep'() {
     if (running) throw Object.assign(new Error('AI 正在回复，稍后再睡'), { status: 409 });
     if (memory.inner.tireless) throw Object.assign(new Error('开着永不疲劳，她不睡觉'), { status: 409 });
@@ -793,7 +918,7 @@ const routes = {
     const key = String(body.apiKey || '').trim();
     // 换了地址又没填新密钥时清空，避免把旧密钥发给另一家服务
     const apiKey = key || (baseUrl === config.baseUrl ? config.apiKey : '');
-    config = { format: ['anthropic', 'deepseek', 'responses'].includes(body.format) ? body.format : 'openai', baseUrl, apiKey, model: String(body.model || '').trim(), vision: config.vision, ...(config.paint ? { paint: config.paint } : {}) };
+    config = { format: ['anthropic', 'deepseek', 'responses'].includes(body.format) ? body.format : 'openai', baseUrl, apiKey, model: String(body.model || '').trim(), deepModel: String(body.deepModel || '').trim().slice(0, 300), vision: config.vision, ...(config.paint ? { paint: config.paint } : {}) };
     await store(configFile(), config);
     return publicConfig();
   },
@@ -827,6 +952,19 @@ const routes = {
     config = { ...config, paint: next }; await store(configFile(), config);
     return publicConfig();
   },
+  // 搜索 API：Tavily 的 Key。留空并 clear 就是不用；保存前先真搜一次，通了才存
+  async 'POST /api/config/search'(body) {
+    if (SEARCH_ENV) throw Object.assign(new Error('搜索 API 是在服务器环境变量 TAVILY_API_KEY 里设的，要改请改那里'), { status: 403 });
+    if (!canEditSearch()) throw Object.assign(new Error('这里不能改搜索 API'), { status: 403 });
+    if (body.clear === true) { await saveSearchKeys({ tavily: '' }); return publicConfig(); }
+    const key = String(body.tavily || '').trim();
+    if (!key) throw Object.assign(new Error('请填写 Tavily 的 API Key'), { status: 400 });
+    if (!/^[\x21-\x7e]{8,200}$/.test(key)) throw Object.assign(new Error('API Key 格式不对'), { status: 400 });
+    try { await require('./src/web').tavilySearch('天气', { key, max: 1 }); }
+    catch (err) { throw Object.assign(new Error(`测试没通过，没有保存：${err.message}`), { status: 400 }); }
+    await saveSearchKeys({ tavily: key });
+    return publicConfig();
+  },
   // 浏览器告诉她用户在哪个时区（Intl 的时区名）。变了才存
   async 'POST /api/zone'(body) {
     const name = String(body.zone || '');
@@ -851,6 +989,8 @@ const routes = {
     if (!name || !match) throw Object.assign(new Error('文件内容不对'), { status: 400 });
     try {
       const meta = await files.save(Buffer.from(match[0], 'base64'), name);
+      // 在「资料」页直接放进资料库的：她知道多了一份资料（没发消息，不算对她说话）
+      if (body.library === true) { memory.record('changed', `用户往你的资料库里放了一个文件《${meta.name}》（${meta.id}，${meta.chars} 字），要用时用 library 翻`); commit(); }
       return { id: meta.id, name: meta.name, chars: meta.chars, cut: meta.cut };
     } catch (err) { throw Object.assign(err, { status: err.status || 400 }); }
   },
@@ -888,33 +1028,41 @@ const routes = {
     running = new AbortController();
     const startedAt = Date.now();
     const drawn = [];
+    const madeNow = []; // 这一轮她做出来交给你的文件
     let herQuote = null; // 她回复时引用了哪一句
     let goSleep = false; // 它自己决定去睡：说完这句再睡
     try {
       await wake(); // 来消息就醒
       await stopTidy();
       await stopMuse();
+      if (errand) await errand.promise.catch(() => {}); // 她正在做定好的事：做完再听你说
       setDoing('在想怎么回你');
       const reply = await runTurn({
         memory, cfg: config, message, images, files: sent, vision, history: talk(), signal: running.signal, quote,
+        gear: [1, 2, 3].includes(Number(body.gear)) ? Number(body.gear) : 0, // 思考挡位，0 是自动
+        work: body.work === true, // 工作：交一份完整的文档，不拆成一条条消息
         emit: (e) => {
           if (e.type === 'quote') { herQuote = e.quote; return; }
+          if (e.type === 'made') madeNow.push(madeCard(e.file));
           if (!drawn.includes(e.id) && showsInChat(e)) drawn.push(e.id);
           broadcast(e);
         },
         save: commit,
         onSleep: () => { goSleep = true; },
       });
-      const parts = splitReply(reply);
+      const work = body.work === true && !!String(reply || '').trim();
+      // 工作交的是一整份文档：原样留着（Markdown 也留着），不拆、不去格式
+      const parts = work ? [String(reply).trim()] : splitReply(reply);
       const noReply = !parts.length; // 她选了已读不回
       history.push({ role: 'user', content: message, at: startedAt, ...(ids.length ? { images: ids } : {}), ...(sent.length ? { files: sent.map((f) => ({ id: f.id, name: f.name })) } : {}), ...(quote ? { quote } : {}), ...(noReply ? { leftOnRead: true } : {}), ...(body[VIA] ? { via: body[VIA] } : {}) });
       if (drawn.length) history.push({ role: 'assistant', content: '', images: drawn, at: Date.now() });
-      parts.forEach((part, i) => history.push({ role: 'assistant', content: part, at: Date.now(), ...(i === 0 && herQuote ? { quote: herQuote } : {}) }));
+      if (madeNow.length) history.push({ role: 'assistant', content: '', made: madeNow, at: Date.now() });
+      parts.forEach((part, i) => history.push({ role: 'assistant', content: part, at: Date.now(), ...(i === 0 && herQuote ? { quote: herQuote } : {}), ...(work ? { doc: true } : {}) }));
       trimHistory();
       store(FILES.history, history);
       needsWindDown = true;
       needsTidy = true;
-      return { reply: parts.join('\n\n'), parts, ...(noReply ? { noReply: true } : {}), ...(herQuote && parts.length ? { quote: herQuote } : {}) };
+      return { reply: parts.join('\n\n'), parts, ...(work ? { doc: true } : {}), ...(noReply ? { noReply: true } : {}), ...(herQuote && parts.length ? { quote: herQuote } : {}) };
     } finally {
       running = null;
       setDoing('');
@@ -1085,6 +1233,19 @@ const server = http.createServer(async (req, res) => {
       if (!p) return send(res, 404, { error: '没有这段声音' });
       res.writeHead(200, { 'content-type': p.endsWith('.mp3') ? 'audio/mpeg' : 'audio/wav', 'x-content-type-options': 'nosniff', 'cache-control': 'max-age=86400' });
       return res.end(fs.readFileSync(p));
+    }
+    const output = url.pathname.match(/^\/api\/made\/(out-\d+)$/);
+    if (output && req.method === 'GET') {
+      let found;
+      try { found = made.fileOf(output[1]); } catch { return send(res, 404, { error: '没有这个文件' }); }
+      if (!fs.existsSync(found.path)) return send(res, 404, { error: '这个文件已经不在了' });
+      const ascii = found.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_');
+      res.writeHead(200, {
+        'content-type': found.mime, 'x-content-type-options': 'nosniff',
+        'content-disposition': `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(found.name)}`,
+        'content-security-policy': "default-src 'none'; sandbox",
+      });
+      return res.end(fs.readFileSync(found.path));
     }
     const picture = url.pathname.match(IMAGE_ROUTE);
     if (picture && req.method === 'GET') {

@@ -329,13 +329,53 @@ function affinity(fragment, source) {
   return { join: join / total, link: Math.max(link / total, textSim) };
 }
 
+const EN_ABBR = /(?:^|[\s(.])(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|a\.m|p\.m|[A-Z])\.$/i;
+
+/** 中英文分句：中文标点、感叹/问/分号、换行，以及不跟在数字/常见缩写后的英文句号。 */
+function splitSentences(text) {
+  const s = String(text || '');
+  const out = [];
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    let split = false;
+    if (ch === '。' || ch === '！' || ch === '!' || ch === '？' || ch === '?' || ch === '；' || ch === ';' || ch === '\n') {
+      split = true;
+    } else if (ch === '.') {
+      const prev = i > 0 ? s[i - 1] : '';
+      const next = i + 1 < s.length ? s[i + 1] : '';
+      // 跳过省略号（..）、小数点（3.14）、域名/路径（foo.com）以及常见英文缩写（Dr. / Mr. / U.S.）
+      if (prev !== '.' && next !== '.' && (!next || /\s/.test(next)) && !/\d/.test(prev)) {
+        const piece = s.slice(start, i + 1);
+        if (!EN_ABBR.test(piece)) split = true;
+      }
+    }
+    if (split) {
+      const part = s.slice(start, i + 1).trim();
+      if (part) out.push(part);
+      start = i + 1;
+    }
+  }
+  const tail = s.slice(start).trim();
+  if (tail) out.push(tail);
+  return out;
+}
+
 function titleOf(fragments) {
   const counts = new Map();
   for (const f of fragments) for (const k of f.keywords || []) counts.set(k, (counts.get(k) || 0) + 1);
   const top = [...counts].sort((a, b) => b[1] - a[1])[0];
   if (top) return top[0];
   const first = fragments[0].text.trim().split('\n')[0];
-  return first.length > 14 ? `${first.slice(0, 14)}…` : first;
+  const ascii = (first.match(/[A-Za-z0-9]/g) || []).length;
+  const maxLen = ascii > first.length * 0.5 ? 36 : 14;
+  if (first.length <= maxLen) return first;
+  if (maxLen > 14) {
+    const cut = first.slice(0, maxLen);
+    const sp = cut.lastIndexOf(' ');
+    return `${(sp > 16 ? cut.slice(0, sp) : cut).trim()}…`;
+  }
+  return `${first.slice(0, maxLen)}…`;
 }
 
 const textOf = (s) => s.fragments.map((f) => f.text).join('\n');
@@ -1152,7 +1192,7 @@ class Memory {
   /** cue 小于 1：是它自己说的话、自己的念头勾起的联想，比听到别人的话弱一些。 */
   /** related：它自己从这句话联想到的说法（同义的、相关的人和事），和字面一起当起点。 */
   /** meaning：本地小模型算出的“意思相近的记忆”（id → 0~1），也当起点；没有就只按字面和联想。 */
-  surface(message, random = Math.random, { cue = 1, related = [], meaning = null } = {}) {
+  surface(message, random = Math.random, { cue = 1, related = [], meaning = null, limit = SURFACE.limit } = {}) {
     const probe = tokenize(message);
     const near2 = tokenize((Array.isArray(related) ? related : []).join(' '));
     const active = new Map();
@@ -1174,7 +1214,7 @@ class Memory {
     const items = [...active]
       .filter(([id]) => this.sources[id].fragments.length && !this.sources[id].copyOf && !this._isSkill(this.sources[id]))
       .sort((a, b) => b[1] - a[1])
-      .slice(0, SURFACE.limit)
+      .slice(0, limit)
       .map(([id, value]) => this._surfaceItem(this.sources[id], round(value), hops.get(id), probe));
     if (ripe) {
       const popped = items.find((i) => i.id === ripe.id);
@@ -1850,7 +1890,7 @@ class Memory {
    */
   hear(message) {
     const heard = [];
-    for (const raw of String(message || '').split(/(?<=[。！!？?；;\n])/)) {
+    for (const raw of splitSentences(message)) {
       const text = raw.trim();
       if (text.length < 4 || QUESTION.test(text)) continue;
       const aboutSelf = ABOUT_SELF.test(text);
@@ -1863,7 +1903,7 @@ class Memory {
   speak(text) {
     if (String(text || '').length > EFFORT.longReply) this.inner.exert(EFFORT.reply);
     const said = [];
-    for (const raw of String(text || '').split(/(?<=[。！!？?；;\n])/)) {
+    for (const raw of splitSentences(text)) {
       const clean = raw.trim();
       if (clean.length < 4) continue;
       said.push(this.jot(clean, [], { origin: 'said' }));
@@ -3505,6 +3545,36 @@ class Memory {
       this._resolveTip(top.id);
     }
     return hits;
+  }
+
+  /** 供 recall 返回的轻量日期与命中片段预览（严格遵守褪色阶段，不泄露已遗忘的原文）。 */
+  recallHint(id, query = '', related = []) {
+    const s = this.sources[id];
+    if (!s || !s.fragments.length) return {};
+    const ats = s.fragments.map((f) => f.at).filter((t) => Number.isFinite(t));
+    const ts = ats.length ? Math.min(...ats) : null;
+    const when = ts ? dayOf(ts) : undefined; // 按用户那边的日历
+    const visible = s.fragments.map((f) => (!f.stage ? f.text : f.stage === 1 ? gistOf(f) : impressionOf(f))).join(' ').replace(/\s+/g, ' ').trim();
+    if (!visible) return when ? { when } : {};
+    const terms = [...tokenize(`${query} ${(Array.isArray(related) ? related.join(' ') : '')}`)].filter((w) => w.length >= 2);
+    const lower = visible.toLowerCase();
+    let hitIdx = -1;
+    for (const w of terms) {
+      const i = lower.indexOf(w.toLowerCase());
+      if (i >= 0 && (hitIdx < 0 || i < hitIdx)) hitIdx = i;
+    }
+    const maxLen = 72;
+    let preview;
+    if (visible.length <= maxLen) {
+      preview = visible;
+    } else if (hitIdx >= 0) {
+      const start = Math.max(0, hitIdx - 22);
+      const end = Math.min(visible.length, start + maxLen);
+      preview = `${start > 0 ? '…' : ''}${visible.slice(start, end).trim()}${end < visible.length ? '…' : ''}`;
+    } else {
+      preview = `${visible.slice(0, maxLen).trim()}…`;
+    }
+    return { ...(when ? { when } : {}), preview };
   }
 
   /** AI 看到的地图：由近到远，太远的不在视野内，所以长隧道 = 不重要。 */

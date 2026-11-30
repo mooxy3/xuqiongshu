@@ -292,7 +292,47 @@ function createBrowser({ browser = findBrowser(), lookup } = {}) {
     return p;
   }
 
-  return { act, close, isOpen: () => !!live };
+  /** 打开一个网址，等页面脚本跑完，拿回整页 HTML。搜索结果页要靠脚本才出来时用（不截图、不点东西） */
+  function render(url) {
+    const run = async () => {
+      if (!live) {
+        await checkUrl(url);
+        await start();
+      }
+      clearTimeout(idle);
+      idle = setTimeout(close, BROWSE.idleMs);
+      idle.unref();
+      const failed = await actions.open({ url });
+      if (failed && failed.error) throw new Error(failed.error);
+      return { url: await evaluate('location.href'), html: String(await evaluate('document.documentElement.outerHTML') || '') };
+    };
+    const p = queue.then(run, run);
+    queue = p.catch(() => {});
+    return p;
+  }
+
+  /** 把一页 HTML 印成 PDF（交文件用）。页面是直接塞进去的，不打开任何网址 */
+  function pdf(html) {
+    const run = async () => {
+      if (!live) await start();
+      clearTimeout(idle);
+      idle = setTimeout(close, BROWSE.idleMs);
+      idle.unref();
+      await send('Page.navigate', { url: 'about:blank' });
+      await settle();
+      const { frameTree } = await send('Page.getFrameTree');
+      await send('Page.setDocumentContent', { frameId: frameTree.frame.id, html: String(html) });
+      await evaluate('document.fonts ? document.fonts.ready.then(() => true) : true');
+      const r = await send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true });
+      await send('Page.navigate', { url: 'about:blank' });
+      return Buffer.from(r.data, 'base64');
+    };
+    const p = queue.then(run, run);
+    queue = p.catch(() => {});
+    return p;
+  }
+
+  return { act, render, pdf, close, isOpen: () => !!live };
 }
 
 module.exports = { createBrowser, BROWSE };

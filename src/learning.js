@@ -26,7 +26,7 @@ const ACTS = [
   { tag: 'feelings', name: '说出自己的感受', test: (t) => /我(?:有点|好|很|挺|也)?(?:开心|高兴|难过|生气|害怕|想你|委屈|孤单|感动|不安)/.test(t) },
   { tag: 'unsure', name: '承认自己记不清、不确定', test: (t) => /记不清|不太确定|不确定|不记得|想不起来|不知道/.test(t) },
   { tag: 'recall', name: '先去翻记忆', tools: ['recall', 'read_source'] },
-  { tag: 'web', name: '上网查', tools: ['web_search', 'read_page', 'image_search', 'view_image'] },
+  { tag: 'web', name: '上网查', tools: ['web_search', 'deep_search', 'read_page', 'image_search', 'view_image'] },
   { tag: 'draw', name: '画画', tools: ['draw', 'paint'] },
   { tag: 'silent', name: '已读不回', tools: ['no_reply'] },
 ];

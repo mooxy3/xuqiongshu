@@ -22,7 +22,7 @@ const LABELS = {
   thought: '你想到', felt: '你感到', sensed: '你隐约觉得对方此刻', recalled: '你想起', associated: '你顺着又想起', drifted: '走神时冒出来',
   settled: '回过神时你想到', remembered: '你记住了', practiced: '你刻意练了', put: '你放到手边', cleared: '你从手边拿走',
   progress: '你接着做手边的事', wrote: '你在本子上写了', drew: '你画了', missed: '你想到了用户', looked: '你上网', saw: '你看到', slept: '你睡了一觉',
-  unsent: '用户撤回了一条消息', live: '直播间里', aired: '你在直播里说',
+  unsent: '用户撤回了一条消息', due: '到了你定好的时间', live: '直播间里', aired: '你在直播里说',
   foresaw: '你对自己的预料', agency: '你发现', meta: '你察觉', did: '你做了', changed: '你身上发生了变化', stopped: '这一轮被打断', believed: '你的看法', learned: '你学到',
 };
 

@@ -15,6 +15,13 @@ function endpoint(cfg, kind) {
   return `${root}/${cfg.format === 'responses' ? 'responses' : 'chat/completions'}`;
 }
 
+// DeepSeek 默认开着它自己的“思考模式”：每次先写一大段推理再回答，慢，推理也按输出算钱。
+// 平常关掉；cfg.think 为 true（深思、超频、工作）才开
+function isDeepSeek(cfg) {
+  if (cfg.format === 'deepseek') return true;
+  try { return /(^|\.)deepseek\.com$/i.test(new URL(trim(cfg.baseUrl)).hostname); } catch { return false; }
+}
+
 function headers(cfg) {
   const h = { 'content-type': 'application/json' };
   if (cfg.format === 'anthropic') {
@@ -99,6 +106,7 @@ async function complete({ cfg, system, messages, tools = [], signal, purpose = '
   if (world) ({ system, messages, tools } = world({ system, messages, tools }));
   if (cfg.format === 'anthropic') {
     const body = { model: cfg.model, max_tokens: 16000, system, messages };
+    if (isDeepSeek(cfg)) body.reasoning = { effort: cfg.think ? 'high' : 'none' };
     if (tools.length) {
       body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     }
@@ -114,16 +122,51 @@ async function complete({ cfg, system, messages, tools = [], signal, purpose = '
   }
   if (cfg.format === 'responses') return completeResponses({ cfg, system, messages, tools, signal, purpose });
   const body = { model: cfg.model, messages: [{ role: 'system', content: system }, ...messages] };
+  if (isDeepSeek(cfg)) body.thinking = { type: cfg.think ? 'enabled' : 'disabled' };
   if (tools.length) body.tools = tools.map((t) => ({ type: 'function', function: t }));
   const data = await call(endpoint(cfg), { method: 'POST', headers: headers(cfg), body: JSON.stringify(body) }, signal, cfg.apiKey);
   noteUsage(purpose, cfg, data.usage);
   const message = data.choices && data.choices[0] && data.choices[0].message;
   if (!message) throw new Error(`模型接口响应缺少 choices：${redact(JSON.stringify(data), cfg.apiKey).slice(0, 200)}`);
+  const leaked = !(message.tool_calls || []).length && tools.length ? leakedCalls(message.content) : null;
+  if (leaked) {
+    // 模型把要用的工具写成了正文里的标记：当成真的工具调用，正文里不留这些标记
+    const toolCalls = leaked.calls.map((c, i) => ({ id: `leak_${Date.now().toString(36)}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
+    return {
+      text: leaked.text,
+      calls: toolCalls.map((c, i) => ({ id: c.id, name: c.function.name, args: leaked.calls[i].args })),
+      assistant: { ...message, content: leaked.text, tool_calls: toolCalls },
+    };
+  }
   return {
     text: message.content || '',
     calls: (message.tool_calls || []).map((c) => ({ id: c.id, name: c.function.name, ...parseArgs(c.function.arguments) })),
     assistant: message,
   };
+}
+
+// DeepSeek 偶尔不走 tool_calls，而是把工具调用按它自己的标记写进正文：
+// <｜DSML｜calls><｜DSML｜invoke name="x"><｜DSML｜parameter name="q" string="true">值</｜DSML｜parameter>…
+// string="true" 的值原样当字符串，其余按 JSON 解析（解析不了就当字符串）。没有这种标记就返回 null
+const DSML = '<[|｜]+\\s*DSML\\s*[|｜]+\\s*';
+const DSML_END = '<\\/[|｜]+\\s*DSML\\s*[|｜]+\\s*';
+function leakedCalls(content) {
+  const text = String(content || '');
+  const block = new RegExp(`${DSML}(?:function_)?calls\\s*>([\\s\\S]*?)(?:${DSML_END}(?:function_)?calls\\s*>|$)`, 'g');
+  const calls = [];
+  for (const b of text.matchAll(block)) {
+    for (const inv of b[1].matchAll(new RegExp(`${DSML}invoke\\s+name="([^"]+)"\\s*>([\\s\\S]*?)${DSML_END}invoke\\s*>`, 'g'))) {
+      const args = {};
+      for (const p of inv[2].matchAll(new RegExp(`${DSML}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?\\s*>([\\s\\S]*?)${DSML_END}parameter\\s*>`, 'g'))) {
+        const raw = p[3].trim();
+        if (p[2] === 'true') args[p[1]] = raw;
+        else { try { args[p[1]] = JSON.parse(raw); } catch { args[p[1]] = raw; } }
+      }
+      calls.push({ name: inv[1], args });
+    }
+  }
+  if (!calls.length) return null;
+  return { calls, text: text.replace(block, '').trim() };
 }
 
 /**
@@ -199,4 +242,4 @@ async function listModels(cfg) {
   return (data.data || data.models || []).map((m) => m.id || m.name).filter(Boolean).sort();
 }
 
-module.exports = { complete, toolResults, imageMessage, listModels, onUsage, withState, setWorld, toResponsesInput };
+module.exports = { isDeepSeek, leakedCalls, complete, toolResults, imageMessage, listModels, onUsage, withState, setWorld, toResponsesInput };
