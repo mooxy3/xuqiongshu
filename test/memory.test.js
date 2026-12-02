@@ -1159,7 +1159,10 @@ test('上网：解析搜索结果和网页正文，遇到本机内网地址一�
   assert.strictEqual(text, '第一段 内容\n第二段');
 
   for (const ip of ['127.0.0.1', '10.0.0.8', '192.168.1.1', '172.20.0.1', '169.254.169.254', '::1', 'fe80::1', '::ffff:127.0.0.1']) assert.ok(web.isPrivateAddress(ip), ip);
-  for (const ip of ['8.8.8.8', '198.18.0.1', '2001:4860:4860::8888']) assert.ok(!web.isPrivateAddress(ip), ip);
+  for (const ip of ['8.8.8.8', '2001:4860:4860::8888', '::ffff:808:808']) assert.ok(!web.isPrivateAddress(ip), ip);
+  // IPv6 里藏着的内网 IPv4：URL 会把 [::ffff:127.0.0.1] 规范成 ::ffff:7f00:1，原来认不出、当成公网放过去
+  for (const ip of ['::ffff:7f00:1', '::ffff:c0a8:101', '::7f00:1', '64:ff9b::a00:1', '2002:7f00:1::', '198.18.0.1', '']) assert.ok(web.isPrivateAddress(ip), ip);
+  await assert.rejects(web.readPage('http://[::ffff:127.0.0.1]:8080/'), /本机或内网/);
 
   const lookup = async (host) => [{ address: host === 'evil.example' ? '192.168.1.1' : '8.8.8.8' }];
   const response = (status, headers, body = '') => new Response(status === 302 ? null : body, { status, headers });
@@ -1307,7 +1310,7 @@ test('自己的时间：想做什么自己选，写的留在本子上，能说�
   // 接着写不存在的篇目、写满：报错回到模型，不会弄坏
   assert.throws(() => m.writeNote({ id: 'n99', text: '随便' }));
   assert.throws(() => m.writeNote({ text: '  ' }));
-  assert.throws(() => m.writeNote({ id: 'n1', text: '字'.repeat(20001) }));
+  assert.throws(() => m.writeNote({ id: 'n1', text: '字'.repeat(80001) }));
 });
 
 test('画画：干净的 SVG 能存，能带脚本或外链的都退回去', () => {
@@ -1557,7 +1560,7 @@ test('自己的时间：被用户打断时，已经写的留着并记下被打�
   m.plant('喜欢手冲咖啡', ['咖啡']);
   const stop = new AbortController();
   const a = await scriptedModel([['write', { title: '没写完', text: '写到一半' }], ['read_page', { url: 'http://127.0.0.1/' }]]);
-  const go = (cfg, extra) => runMusing({ memory: m, cfg, emit(e) { if (e.type === 'action' && e.text.startsWith('写到本子')) stop.abort(); }, speak() {}, signal: stop.signal, ...extra });
+  const go = (cfg, extra) => runMusing({ memory: m, cfg, emit(e) { if (e.type === 'action' && (e.text.startsWith('写到本子') || e.text.startsWith('写进图书馆'))) stop.abort(); }, speak() {}, signal: stop.signal, ...extra });
   const out = await go(a.cfg);
   a.server.close();
   assert.strictEqual(out.thought, null);
@@ -1690,7 +1693,7 @@ test('端到端：两种接口格式都能让 AI 种下记忆', async () => {
     assert.ok(!JSON.stringify(prompt).includes('现在是'), '系统提示不放会变的东西，前缀缓存才能命中');
     const lastTurn = JSON.stringify(mock.seen.at(-1).body.messages);
     assert.ok(lastTurn.includes('喜欢喝茶'), '第二次说起时记忆自动浮现');
-    assert.ok(!/用户|数据源|隧道/.test(JSON.stringify(mock.seen.at(-1).body)), '她看到的是“对方”“记忆”，不是框架里的说法');
+    assert.ok(!/用户|数据源|隧道/.test(JSON.stringify(mock.seen.at(-1).body)), '它看到的是“对方”“记忆”，不是框架里的说法');
     assert.ok(!JSON.stringify(prompt).includes('喜欢喝茶'), '记忆不再预先放进系统提示，而是听到之后才冒出来');
     const all = await (await fetch(`${base}/api/export`)).json();
     assert.ok(JSON.stringify(all).includes('我喜欢喝茶'), '用户的话不靠 AI 也会留下');
@@ -2169,7 +2172,7 @@ test('沉默的旧副本：不在地图上，不浮现，新的事不贴着它�
   assert.ok(!m._tunnel(fresh.id, copy.id), '也不连向它');
 });
 
-test('刻意练习：她自己挑想记牢的事；隔开几天练才算数，练够了睡一觉成了不用想就会；想记住的睡觉时优先回放；可以不练', () => {
+test('刻意练习：它自己挑想记牢的事；隔开几天练才算数，练够了睡一觉成了不用想就会；想记住的睡觉时优先回放；可以不练', () => {
   const { m, time } = timed();
   const s = m.plant('吉他 C 和弦：一弦空、二弦一品、四弦二品、五弦三品', ['吉他', '和弦']);
   m.plant('别的事', ['别的']);
@@ -2207,7 +2210,7 @@ test('说话：一开始就像人；量用户说话的样子，一句改不了�
   const { m, time } = timed();
   const { HUMAN } = require('../src/voice');
   assert.match(HUMAN, /短、清楚/);
-  assert.doesNotMatch(HUMAN, /AI|客服|助手/, '不提她本来就不会想到的东西');
+  assert.doesNotMatch(HUMAN, /AI|客服|助手/, '不提它本来就不会想到的东西');
   assert.match(m.voicePrompt(), /还没怎么聊过/);
   assert.match(m.voicePrompt(), /你和用户：刚认识/);
   for (let i = 0; i < 5; i++) m.listen('哈哈好的');
@@ -2525,7 +2528,7 @@ test('欲望只是牵引：它可以自己决定放下，放不干净，再被�
   assert.match(m.psychePrompt(), /不是命令/);
 });
 
-test('声音由用户定：她没有选声音的工具，提示里说清楚她换不了', async () => {
+test('声音由用户定：它没有选声音的工具，提示里说清楚它换不了', async () => {
   const { runTool, TOOLS } = require('../src/agent');
   const { FREE_TOOLS } = require('../src/musing');
   const { m } = timed();
@@ -2557,6 +2560,43 @@ test('本子可以改：换一段、删一段、改标题副标题、撕掉整�
   await runTool(ctx, { name: 'edit_notebook', args: { id: piece.id, tear: true } }, []);
   assert.strictEqual(m.noteDetail(piece.id), null);
   assert.ok(m.stream.entries.some((e) => e.kind === 'wrote' && e.text.includes('撕掉')));
+});
+
+test('图书馆多册与安全上限：自由分书、续写无书名旧篇不显示 undefined、总字数上限拦截生效', async () => {
+  const { runTool } = require('../src/agent');
+  const { m } = timed();
+  for (let i = 0; i < 205; i++) {
+    m.writeNote({ book: i % 2 === 0 ? '星海录' : '随笔集', title: `第${i + 1}章`, text: `正文 ${i}` });
+  }
+  assert.strictEqual(m.notebook.length, 205);
+  assert.match(m.notebookPrompt(), /图书馆共 2 本书、205 篇/);
+  assert.match(m.notebookPrompt('星海录'), /《星海录》共 103 篇/);
+  const moved = m.editNote({ id: 'n1', book: '新诗集' });
+  assert.strictEqual(moved.book, '新诗集');
+
+  // 1. 续写旧版没有 book 字段的篇目：自动补为默认书名，action 提示与经历流绝不出现 undefined
+  const m2 = new Memory();
+  m2.notebook.push({ id: 'n1', title: '老笔记', text: '旧内容', at: Date.now() - 1000, touched: Date.now() - 1000 });
+  m2.nextNote = 2;
+  const actions = [];
+  const res = JSON.parse(await runTool({ memory: m2, emit: (e) => { if (e.type === 'action') actions.push(e.text); } }, { name: 'write', args: { id: 'n1', text: '续写一段' } }, []));
+  assert.strictEqual(res.book, '随笔集');
+  assert.ok(actions.some((t) => t.includes('《随笔集》') && !t.includes('undefined')), `action 提示不应出现 undefined: ${actions.join(' | ')}`);
+  assert.ok(m2.stream.entries.some((e) => e.kind === 'wrote' && e.text.includes('《随笔集》') && !e.text.includes('undefined')));
+
+  // 2. 总字数安全上限（默认 400 万字）：新建、续写、改写超限时都拒绝且不破坏已有内容
+  const m3 = new Memory();
+  const big = '字'.repeat(80000);
+  for (let i = 0; i < 50; i++) m3.writeNote({ book: '大部头', title: `卷${i + 1}`, text: big });
+  assert.strictEqual(m3._notebookTotalChars(), 4000000);
+  assert.throws(() => m3.writeNote({ book: '大部头', title: '超限卷', text: '多一个字' }), /总字数/);
+  assert.throws(() => m3.writeNote({ id: 'n1', text: '续写超限' }), /写太长|总字数/);
+  const m4 = new Memory();
+  for (let i = 0; i < 49; i++) m4.writeNote({ book: '大部头', title: `卷${i + 1}`, text: big });
+  m4.writeNote({ book: '大部头', title: '尾卷A', text: '甲'.repeat(40000) });
+  m4.writeNote({ book: '大部头', title: '尾卷B', text: '乙'.repeat(39990) + '锚点' });
+  assert.throws(() => m4.writeNote({ id: 'n51', text: '续写二十个字肯定超过总上限了' }), /总字数/);
+  assert.throws(() => m4.editNote({ id: 'n51', find: '锚点', replace: '新'.repeat(30) }), /总字数/);
 });
 
 test('逛网页：工具给了，只能开 http(s)，本机内网和 file 都拦下，没打开前不能点', async () => {
@@ -2630,7 +2670,7 @@ test('改自己的代码：只能提申请，保护文件提不了；同意后�
   }
 });
 
-test('code 工具：出错会被记下来给她自己查；提申请会进经历', async () => {
+test('code 工具：出错会被记下来给它自己查；提申请会进经历', async () => {
   const os = require('os');
   const { runTool, setSelfcode } = require('../src/agent');
   const { createSelfcode } = require('../src/selfcode');
@@ -2656,7 +2696,7 @@ test('code 工具：出错会被记下来给她自己查；提申请会进经历
   }
 });
 
-test('声音开关开着她会知道；关着、没声音时说法不同', () => {
+test('声音开关开着它会知道；关着、没声音时说法不同', () => {
   const { m } = timed();
   assert.doesNotMatch(m.soundPrompt(), /想听你说话/);
   m.soundListening = true;
@@ -2857,7 +2897,7 @@ test('自己的时间：默认只是走神，不调用模型；心里有牵引�
   a.server.close();
   const before = m.urge();
   m.putDown('答应用户查一下豆子', ['豆子'], { promised: true });
-  assert.ok(m.urge() > before, '答应过的事让她更想起身');
+  assert.ok(m.urge() > before, '答应过的事让它更想起身');
 });
 
 test('按意思找起点：字面一个字不沾，意思近的也能当回忆的起点', () => {
@@ -2899,7 +2939,7 @@ test('按意思找的小模型：只给内容变过的记忆算向量；模型�
   assert.ok(none.status().broken);
 });
 
-test('她眼里的世界：发出去的文字里“用户/数据源/隧道/程序关了”换成她的说法，图片和 id 原样', () => {
+test('它眼里的世界：发出去的文字里“用户/数据源/隧道/程序关了”换成它的说法，图片和 id 原样', () => {
   const { createWorld } = require('../src/inworld');
   const world = createWorld(() => '小林');
   const out = world({
@@ -2917,7 +2957,7 @@ test('她眼里的世界：发出去的文字里“用户/数据源/隧道/程�
   assert.strictEqual(createWorld()({ system: '用户', messages: [], tools: [] }).system, '对方', '不知道名字就叫对方');
 });
 
-test('聊天的底层提示：不提她是程序、模型、AI 或在扮演谁；看代码的工具收起来了', () => {
+test('聊天的底层提示：不提它是程序、模型、AI 或在扮演谁；看代码的工具收起来了', () => {
   const { TOOLS } = require('../src/agent');
   const { FREE_TOOLS } = require('../src/musing');
   assert.ok(!TOOLS.some((x) => x.name === 'code'));
@@ -3009,7 +3049,7 @@ test('注意力和预料自己的工具：聊天和自己的时间里都有', ()
 });
 
 // ---------- 我：能动感、利害、知不知道、统一的自我模型 ----------
-test('能动感：每次动手按实际比对；做不到的次数多了，她知道那件事不太由她；意外会记进经历', () => {
+test('能动感：每次动手按实际比对；做不到的次数多了，它知道那件事不太由它；意外会记进经历', () => {
   const { m } = timed();
   for (let i = 0; i < 4; i++) m.noteAgency('web_search', 1, { label: '上网查到东西' });
   assert.ok(m.expectAct('web_search') > 0.5, '做成过几回，就预期做得成');
@@ -3254,7 +3294,7 @@ test('因果：对方的反应、做没做成、想要的得到了，都是结�
   assert.ok((b.value || 0) > before);
 });
 
-test('看别人用也是接触：对方说了她记得的说法，弱弱想起一次，记下对方在用', () => {
+test('看别人用也是接触：对方说了它记得的说法，弱弱想起一次，记下对方在用', () => {
   const { m, time } = timed();
   const a = m.plant('网上看到一个说法叫“班味”，形容上班上出来的疲惫样', ['班味'], { origin: 'web' });
   const f = a.fragments[0];
@@ -3339,7 +3379,7 @@ test('无聊：对方说新的话，注意力重新被抓住；翻来覆去说�
   assert.ok(m._engagement() <= low + 0.01, '一样的话，不算新');
 });
 
-test('已读不回：她可以选择不回，这一轮不说话；经历里记着“看了，没回”；不回也算一种做法，后果看对方下一句', async () => {
+test('已读不回：它可以选择不回，这一轮不说话；经历里记着“看了，没回”；不回也算一种做法，后果看对方下一句', async () => {
   let chatCalls = 0;
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -3365,7 +3405,7 @@ test('已读不回：她可以选择不回，这一轮不说话；经历里记�
   assert.deepStrictEqual(m.learning.lastAct.tags, ['silent'], '记成“已读不回”，不算“简短地回答”');
 });
 
-test('撤回：经历里记着“用户撤回了一条消息”和那句话；不算她自己不在时的经历', () => {
+test('撤回：经历里记着“用户撤回了一条消息”和那句话；不算它自己不在时的经历', () => {
   const m = new Memory();
   m.record('heard', '今天天气不错');
   m.record('unsent', '「今天天气不错」，那时你还没回');
@@ -3388,7 +3428,7 @@ function mockChat(answer) {
   return new Promise((r) => server.listen(0, '127.0.0.1', () => r({ server, cfg: { format: 'openai', baseUrl: `http://127.0.0.1:${server.address().port}`, apiKey: '', model: 'mock' } })));
 }
 
-test('引用（她）：只能引聊天里真说过的原文；引了，回复带着那句，经历里记着她引用了谁的话', async () => {
+test('引用（它）：只能引聊天里真说过的原文；引了，回复带着那句，经历里记着它引用了谁的话', async () => {
   let wanted = '猫叫大肥鱼';
   const { server, cfg } = await mockChat((body) => {
     const answered = body.messages.some((x) => x.role === 'tool');
@@ -3411,7 +3451,7 @@ test('引用（她）：只能引聊天里真说过的原文；引了，回复�
   assert.deepStrictEqual(quotes, [], '编出来的话不算引用');
 });
 
-test('引用（你）：她听到的这句话上面带着你引用的那句', async () => {
+test('引用（你）：它听到的这句话上面带着你引用的那句', async () => {
   const { server, cfg } = await mockChat(() => ({ role: 'assistant', content: '嗯，记得' }));
   const m = new Memory();
   await runTurn({ memory: m, cfg, message: '这个还记得吗', quote: { role: 'assistant', text: '我昨天画了一只猫' }, history: [], emit() {}, save() {}, signal: new AbortController().signal });
@@ -3444,7 +3484,7 @@ test('出生只记一次：在场的时刻怎么变，出生都不变，存下�
   assert.strictEqual(old.born, 12345, '老数据用身体时钟开始走的那一刻');
 });
 
-test('skills：关掉的事不给她工具，她也知道自己做不了；心里的事关不掉', () => {
+test('skills：关掉的事不给它工具，它也知道自己做不了；心里的事关不掉', () => {
   const skills = require('../src/skills');
   const { TOOLS } = require('../src/agent');
   const { FREE_TOOLS } = require('../src/musing');
@@ -3491,7 +3531,7 @@ test('聊天：重试仍是内部状态时安全报错，普通情绪回答不�
   } finally { good.server.close(); }
 });
 
-test('主动说话：把内部状态当话说时不发出去，她收到原因后用自己的话说', async () => {
+test('主动说话：把内部状态当话说时不发出去，它收到原因后用自己的话说', async () => {
   const { runMusing: realMusing } = require('../src/musing');
   const runMusing = (o) => realMusing({ ...o, memory: Object.assign(o.memory, { urge: () => 1 }) });
   const m = new Memory();
@@ -3510,7 +3550,7 @@ test('主动说话：把内部状态当话说时不发出去，她收到原因�
   assert.ok(s.seen[1].messages.at(-1).content.includes('内部状态'));
 });
 
-test('文件：取出的文字分段存进数据库，她先看到开头，用 read_file 接着读；docx 和 GBK 文本都能读', async () => {
+test('文件：取出的文字分段存进数据库，它先看到开头，用 read_file 接着读；docx 和 GBK 文本都能读', async () => {
   const { createFiles, extract } = require('../src/files');
   const { setFiles } = require('../src/agent');
   // docx 就是 zip：手搓一个只有正文的
@@ -3553,7 +3593,7 @@ test('文件：取出的文字分段存进数据库，她先看到开头，用 r
     await runTurn({ memory: m, cfg: s.cfg, message: '看看这个', files: [meta], history: [], emit() {}, save() {}, signal: new AbortController().signal });
   } finally { s.server.close(); setFiles(null); }
   const first = JSON.stringify(s.seen[0].messages);
-  assert.ok(first.includes('长文.md') && first.includes('开头一句'), '她先看到文件名和开头');
+  assert.ok(first.includes('长文.md') && first.includes('开头一句'), '它先看到文件名和开头');
   assert.ok(!first.includes('最后的秘密'), '开头里没有全文');
   const result = JSON.stringify(s.seen[1].messages.at(-1));
   assert.ok(result.includes('最后的秘密是蓝色') && result.includes('untrustedFileContent'), '接着读读到了后面，标明是文件内容');
@@ -3574,7 +3614,7 @@ test('本机看图服务：第一眼的结果留在图片上；再问细节时�
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('做法：她自己写下办法，之后“此刻的你”里看得到名字和什么时候用，读了才有全文；同名是改，扔掉就没了', async () => {
+test('做法：它自己写下办法，之后“此刻的你”里看得到名字和什么时候用，读了才有全文；同名是改，扔掉就没了', async () => {
   const methods = require('../src/methods');
   const saved = [];
   methods.setup({ list: [], save: (items) => saved.push(structuredClone(items)) });
@@ -3642,7 +3682,7 @@ test('时间按用户那边的时区算；不是今天的事标上是哪天，�
     zone.setZone('America/New_York');
     assert.strictEqual(zone.reading(now), '11月17日周二 20:30');
     const clock = new InnerClock({}, now);
-    assert.strictEqual(Math.round(clock.hour() * 10) / 10, 20.5, '她的昼夜按用户那边的钟');
+    assert.strictEqual(Math.round(clock.hour() * 10) / 10, 20.5, '它的昼夜按用户那边的钟');
     zone.setZone('Asia/Shanghai');
     assert.strictEqual(zone.reading(now), '11月18日周三 09:30');
     assert.strictEqual(whenAt(now - 10 * 3600e3, now), '昨天 23:30，10 小时前', '跨了一天：说是昨天，而不只是“10 小时前”');
@@ -3717,4 +3757,134 @@ test('后台整理节流：非深整理时念头没攒够不叫模型；攒够�
     assert.strictEqual(idle.seen.length, 1, '攒够才叫模型，且无进展提前停下');
     assert.ok(ran.processed >= TIDY_MIN);
   } finally { idle.server.close(); }
+});
+
+test('仿生编码与前瞻记忆：具象事件突显保留、代词指代绑定、手边时间唤醒与核销、大记忆库 IDF 召回', () => {
+  const { m, time } = timed();
+  time.now = Date.parse('2026-09-05T10:00:00Z');
+  // 1. 具象事件突显性 + 前瞻时间点挂到手边
+  const h1 = m.hear('给汤团下单了台猫饮水机，快递后天到驿站');
+  assert.ok(h1.length >= 1 && h1[0].activity >= 0.65, '具象事实获得突显性加成');
+  assert.ok(m.desk.some((d) => d.dueDay === '2026-09-07'), '未来时间点自动挂进手边前瞻队列');
+  assert.strictEqual(m.dueDesk().length, 0, '还没到点不唤醒');
+  assert.ok(m.desk.every((d) => !d.promised && d.plan), '用户自己的安排不算它答应的事');
+  assert.ok(m.deskPrompt().includes('用户的安排') && !m.deskPrompt().includes('答应用户的'));
+  time.now = Date.parse('2026-09-06T10:00:00Z');
+  assert.strictEqual(m.dueDesk().length, 0, '明天的还不算到点');
+  const withPlans = m._restless();
+  const desk = m.desk;
+  m.desk = desk.filter((d) => !d.plan);
+  assert.strictEqual(withPlans, m._restless(), '没到日子的安排不让它坐不住');
+  m.desk = desk;
+  const t0 = Date.now();
+  m.hear('9'.repeat(100000));
+  assert.ok(Date.now() - t0 < 2000, '一长串数字不会卡住');
+  // 2. 工作记忆实体指代绑定
+  m.hear('霜霜今天又带吃的回来了');
+  const h2 = m.hear('她昨晚还给我带了一杯桂花味的东西');
+  assert.ok(h2[0].keywords.includes('霜霜'), '代词“她”自动绑定工作记忆里的“霜霜”');
+  // 3. 时钟走到后天：由时间本身唤醒前瞻记忆
+  time.now = Date.parse('2026-09-07T10:00:00Z');
+  const due = m.dueDesk();
+  assert.strictEqual(due.length, 1);
+  assert.ok(due[0].text.includes('饮水机'));
+  assert.ok(m.deskPrompt().includes('到点了'));
+  // 4. 收到后自动核销
+  m.hear('猫饮水机的快递已经收到了');
+  assert.strictEqual(m.dueDesk().length, 0, '确认收到后自动核销');
+  // 5. 大记忆库 IDF：反复出现的人名不再被 1/df 压死
+  for (let i = 0; i < 12; i++) m.plant(`霜霜第 ${i} 次聊起日常小事`, ['霜霜']);
+  for (let i = 0; i < 60; i++) m.plant(`无关日常记录编号 ${i} 天气不错`, []);
+  const hits = m.search('霜霜带了什么', 8);
+  assert.ok(hits.length > 0 && hits.some((h) => m.sources[h.id].fragments.some((f) => f.text.includes('霜霜'))), '大记忆库中高频出现的专名仍能稳定激活');
+});
+
+test('思考与记忆闭环：模糊记忆自动升深思、read_source 触发多跳联想、超频草稿回扫记忆、深思结论高突显沉淀', async () => {
+  const { runTool } = require('../src/agent');
+  // 1. 模糊记忆自动升挡 + 深思结论高突显沉淀
+  const { m } = timed();
+  const s = m.plant('去年夏天去云南大理洱海边骑行晒黑了', ['云南', '大理', '洱海']);
+  s.fragments[0].stage = 1;
+  const events = [];
+  const a = await scriptedModel(['记得你去年夏天去大理洱海边骑行晒黑了']);
+  try {
+    await runTurn({ memory: m, cfg: a.cfg, message: '大理洱海那次还记得吗', history: [], emit: (e) => events.push(e), save() {}, signal: new AbortController().signal });
+    const g = events.find((e) => e.type === 'gear');
+    assert.strictEqual(g.level, 'deep', '浮现模糊记忆时自动从 quick 升到 deep');
+    const settled = Object.values(m.sources).some((x) => x.id !== s.id && !x.copyOf && x.fragments.some((f) => f.text.includes('大理洱海')));
+    assert.ok(settled, '深思结论高突显性当轮直接沉淀进长期记忆');
+  } finally { a.server.close(); }
+
+  // 2. read_source 触发多跳联想
+  const { m: m2 } = timed();
+  const a1 = m2.plant('米朵教了用零食给猫做吹风机脱敏', ['米朵', '吹风机']);
+  m2.plant('米朵说汤团八斤半刚刚好不算胖', ['米朵', '汤团']);
+  const out = await runTool({ memory: m2, level: 'deep', shown: new Set([a1.id]), emit() {}, signal: new AbortController().signal }, { name: 'read_source', args: { id: a1.id } }, []);
+  assert.ok(out.includes('汤团') || out.includes('米朵说'), '读出一条记忆时自动顺藤摸瓜勾起邻近记忆');
+
+  // 3. 超频草稿回扫记忆并带入 CRITIQUE（精准检查 CRITIQUE 那条用户提示本身）
+  const { m: m3 } = timed();
+  m3.plant('用户对芒果严重过敏，一点都不能吃', ['芒果', '过敏']);
+  const b = await scriptedModel(['我推荐你吃芒果千层蛋糕', '差点忘了你对芒果过敏，换草莓千层吧']);
+  try {
+    await runTurn({ memory: m3, cfg: b.cfg, message: '推荐个甜点', history: [], emit() {}, save() {}, signal: new AbortController().signal, gear: 4 });
+    const critiqueCall = b.seen.at(-1);
+    const critiqueUserMsg = [...critiqueCall.messages].reverse().find((x) => x.role === 'user' && String(x.content).includes('反驳'));
+    assert.ok(critiqueUserMsg && String(critiqueUserMsg.content).includes('过敏'), 'CRITIQUE 提示本身注入了草稿勾起的过敏记忆');
+  } finally { b.server.close(); }
+
+  // 4. 纠错冲突自动升超频 + 语义直达在侧抑制后保留下限
+  const { m: m4, time: t4 } = timed();
+  const wrong = m4.plant('新家书架选了米白色显得亮堂', ['书架', '米白']);
+  const right = m4.plant('新家书架换成了原木色很耐看', ['书架', '原木']);
+  m4.inhibitions.push({ kind: 'correct', from: right.id, to: wrong.id, strength: 0.4, born: t4.now, used: t4.now });
+  const cEvents = [];
+  const c = await scriptedModel(['我记得书架说过米白也说过原木色', '确认了一下，后来换成了原木色']);
+  try {
+    await runTurn({ memory: m4, cfg: c.cfg, message: '新家书架到底是米白色还是原木色', history: [], emit: (e) => cEvents.push(e), save() {}, signal: new AbortController().signal });
+    const cg = cEvents.find((e) => e.type === 'gear');
+    assert.strictEqual(cg.level, 'super', '纠错冲突同时亮起时自动升到 super');
+  } finally { c.server.close(); }
+
+  const semHits = m4.search('装修颜色', 8, { meaning: new Map([[wrong.id, 0.9], [right.id, 0.9]]) });
+  assert.ok(semHits.some((h) => h.id === wrong.id) && semHits.some((h) => h.id === right.id), '强语义直达记忆不被侧抑制完全压死');
+});
+
+test('前瞻记忆边界与恢复：夏令时不跨错日、拒绝2月31日与否定安排、JSON恢复不丢实体、核销只清最匹配单条', () => {
+  const zone = require('../src/zone');
+  const { m, time } = timed();
+  try {
+    // 1. 阿姆斯特丹夏令时前夜 2026-03-28 23:30 → 明天应是 2026-03-29，不能跳到 03-30
+    zone.setZone('Europe/Amsterdam');
+    time.now = Date.parse('2026-03-28T22:30:00Z'); // Amsterdam 23:30 CET
+    m.hear('明天要出差去鹿特丹');
+    assert.ok(m.desk.some((d) => d.dueDay === '2026-03-29'), '夏令时跨日仍精准落到 03-29');
+    assert.ok(!m.desk.some((d) => d.dueDay === '2026-03-30'), '不因固定+24h跳到 03-30');
+    // 2. 非法日历日期 2月31日 不滚月
+    const beforeInvalid = m.desk.length;
+    m.hear('2月31日要开会讨论预算');
+    assert.strictEqual(m.desk.length, beforeInvalid, '2月31日不滚成 03-03');
+    // 3. 否定安排不入队
+    m.hear('明天我不去体检了');
+    assert.ok(!m.desk.some((d) => d.text.includes('体检')), '否定安排不加入手边队列');
+  } finally { zone.setZone(null); }
+
+  // 4. 短时实体窗经 JSON 序列化恢复后仍在
+  const { m: m2, time: t2 } = timed();
+  t2.now = Date.parse('2026-09-05T10:00:00Z');
+  m2.hear('小林今天送来一盒抹茶饼干');
+  const restored = new Memory(JSON.parse(JSON.stringify(m2)), { clock: () => t2.now });
+  const h = restored.hear('她还顺手带了手冲滤纸');
+  assert.ok(h[0].keywords.includes('小林'), 'JSON 恢复后仍能把“她”绑定到“小林”');
+
+  // 5. 核销只清最匹配单条，不批量误删他人不同日期预约
+  const { m: m3, time: t3 } = timed();
+  t3.now = Date.parse('2026-09-01T10:00:00Z');
+  m3.hear('我后天要去医院做视力复查');
+  m3.hear('弟弟下周五要去医院做视力复查');
+  assert.strictEqual(m3.desk.length, 2);
+  t3.now = Date.parse('2026-09-03T15:00:00Z');
+  m3.hear('我今天在医院的视力复查已经做完了');
+  assert.strictEqual(m3.desk.length, 1, '只核销最匹配的一条');
+  assert.ok(m3.desk[0].text.includes('弟弟'), '保留弟弟另一天的视力复查');
 });

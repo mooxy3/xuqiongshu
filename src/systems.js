@@ -142,12 +142,18 @@ function install(Memory, { EMOTIONS, HOLD, round, SURPRISE }) {
   P.surface = function (...args) {
     const r = surface.apply(this, args);
     const ids = new Set(r.items.map((i) => i.id));
+    const conflicts = [];
     for (const x of this.inhibitions) {
       if (x.kind !== 'correct' || !ids.has(x.from) || !ids.has(x.to)) continue;
       const a = this.sources[x.from];
       const b = this.sources[x.to];
-      if (a && b) this.conflict(`「${a.title}」和「${b.title}」对不上`, Math.min(1, x.strength || 0.5));
+      if (a && b) {
+        const label = `「${a.title}」和「${b.title}」对不上`;
+        this.conflict(label, Math.min(1, x.strength || 0.5));
+        conflicts.push({ from: x.from, to: x.to, label });
+      }
     }
+    if (conflicts.length) r.conflicts = conflicts;
     return r;
   };
 

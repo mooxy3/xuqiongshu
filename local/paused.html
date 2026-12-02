@@ -39,8 +39,8 @@
       <span class="r"><span class="dot off"></span>OFFLINE</span>
     </div>
     <main class="b">
-      <h2>她暂停着</h2>
-      <p class="hint">暂停期间她不在场：不说话、不想事、不睡觉，也不用 API。点继续就叫醒她。</p>
+      <h2>它暂停着</h2>
+      <p class="hint">暂停期间它不在场：不说话、不想事、不睡觉，也不用 API。点继续就叫醒它。</p>
       <ul id="list"><li><span class="hint">读取中…</span></li></ul>
       <p id="note" class="hint" role="status"></p>
     </main>
@@ -59,13 +59,13 @@
     $('list').replaceChildren(...sessions.map((s) => {
       const li = document.createElement('li');
       const name = document.createElement('b');
-      name.textContent = s.name || (s.main ? '她' : '未命名');
+      name.textContent = s.name || (s.main ? '它' : '未命名');
       const go = document.createElement('button');
       go.type = 'button';
       go.textContent = '继续';
       go.onclick = async () => {
         go.disabled = true;
-        $('note').textContent = '正在叫醒她…';
+        $('note').textContent = '正在叫醒它…';
         try {
           await post('/hub/resume', { id: s.id });
           await post('/hub/switch', { id: s.id });

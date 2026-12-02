@@ -1,11 +1,12 @@
-// 她能做的事里，对外的那些可以由对方在设置里开关。
-// 想、感受、想要、记住、回想、睡觉这些是她心里的事，不在这里，关不掉。
-// 关掉的那几样，她这阵子就是做不了：不给她这个工具，她也知道自己做不了（照实写在“此刻的你”里）。
+// 它能做的事里，对外的那些可以由对方在设置里开关。
+// 想、感受、想要、记住、回想、睡觉这些是它心里的事，不在这里，关不掉。
+// 关掉的那几样，它这阵子就是做不了：不给它这个工具，它也知道自己做不了（照实写在“此刻的你”里）。
 'use strict';
 
 const SKILLS = [
   { id: 'web', name: '上网查', desc: '搜索、读网页', tools: ['web_search', 'deep_search', 'read_page'] },
   { id: 'browse', name: '逛网页', desc: '像人一样翻、点、打字，给网页拍照', tools: ['browse', 'page_screenshot'] },
+  { id: 'tianqiong', name: '天穹世界', desc: '用走一步接口在天穹世界里观察、探索和行动（在「设置 → 天穹世界」绑定密钥）', tools: ['world_step', 'world_actions'], needs: 'tianqiong' },
   { id: 'library', name: '资料库', desc: '在你发来过的所有文件里找相关的段落', tools: ['library'] },
   { id: 'code', name: '跑代码', desc: '写一段 JavaScript 在沙盒里算东西、处理表格（不能联网、碰不到电脑上的文件）', tools: ['run_code'] },
   { id: 'makeFile', name: '交文件', desc: '做成 Word、Excel、PPT、PDF 给你下载', tools: ['make_file'] },

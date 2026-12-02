@@ -183,8 +183,8 @@ const EFFORT = { tool: 0.03, perKChars: 0.02, longReply: 400, reply: 0.03, feelA
 // 常识：相似的事、至少 3 次、分在 2 天以上
 // 熟练：至少在 days 个不同的日子里想起过、一共想起 recalls 次，睡一觉才会熟练
 const SKILL = { days: 7, recalls: 12, listed: 30, rustDays: 30, relearnDays: 2 };
-// 刻意练习：她自己挑想记牢的事，先试着想、再对一遍。规则和平常想起一样（隔开练才有用，一天练多次只算一天），
-// 只多两点：想记住的意图让睡觉时优先回放它；她对练到什么程度只有一个粗略的感觉
+// 刻意练习：它自己挑想记牢的事，先试着想、再对一遍。规则和平常想起一样（隔开练才有用，一天练多次只算一天），
+// 只多两点：想记住的意图让睡觉时优先回放它；它对练到什么程度只有一个粗略的感觉
 const PRACTICE = { listed: 8, replay: 0.5 };
 const SCHEMA = { similar: 0.3, episodes: 3, days: 2, maxEpisodes: 8, perSleep: 3, stability: 3, episodeFade: 0.7 };
 const SURFACE = { seedHits: 3, minSeed: 0.2, minPass: 0.15, maxHops: 3, limit: 8, vivid: 0.5, vividChars: 300, vividMaxChars: 1000, habitChars: 300, faintChars: 60, primedKeep: 0.5, use: 0.15, selfCue: 0.6 };
@@ -201,7 +201,7 @@ const DRIFT_LIMIT = 3;
 // 走神的节奏由状态长出来：平静时 2 小时一次，心绪最乱时 5 分钟一次。活跃度合计到 fullThoughts 算念头满了
 const PACE = { calmMinutes: 30, restlessMinutes: 5, fullThoughts: 8 };
 const ROUTINE = { chars: 4, heard: 2 }; // 多短算短话；以前听过几次算听惯了
-const URGE = { promised: 0.5 }; // 答应过用户的事，让她起身的牵引
+const URGE = { promised: 0.5 }; // 答应过用户的事，让它起身的牵引
 // 手边：放下、下次还想拣起来的事。搁太久没碰就退回思绪缓存，走普通的沉淀或遗忘。
 const { Stream, agoText, whenAt, UNFELT } = require('./stream');
 const { REGIONS, REGION, RENAMED, VIGOR, VISUAL, regionFor } = require('./regions');
@@ -210,8 +210,17 @@ const { KINDS, PLASTICITY, ACTS, OUTCOMES, LESSON, SURPRISE, BELIEF, GAP, SELF, 
 const { InnerClock } = require('./clock');
 const { CHEM, CAPTURE, CONTEST, CONTEXT, RECON, WANDER, SLEEP, ORDER, chemLevel, chemBump, chemEffect, fading } = require('./neuro');
 
-// 本子：它自己写的东西。不是记忆，不变淡；可以接着写，也可以改、删一段、撕掉整篇。
-const NOTEBOOK = { pieces: 200, chars: 20000, titleChars: 40, subtitleChars: 60, listed: 12 };
+// 图书馆：它自己写的一本本书与篇目。不是记忆，不变淡；写多少本由它自己决定，默认安全上限 2000 篇、总计 400 万字（可用 GM_MAX_LIBRARY_PIECES / GM_MAX_LIBRARY_CHARS 调整）。
+const NOTEBOOK = {
+  pieces: Math.max(200, Number(process.env.GM_MAX_LIBRARY_PIECES) || 2000),
+  chars: 80000,
+  totalChars: Math.max(200000, Number(process.env.GM_MAX_LIBRARY_CHARS) || 4000000),
+  bookChars: 30,
+  defaultBook: '随笔集',
+  titleChars: 40,
+  subtitleChars: 60,
+  listed: 24,
+};
 const REST_MINUTES = { min: 5, max: 720 };
 const DESK = { max: 7, forgetDays: 14, sameAt: 0.7, notes: 6, near: 3 };
 const RETURN_AFTER_MINUTES = 30;
@@ -223,8 +232,114 @@ const NOT_A_NAME = /^[我你他她它这那的是个一]/;
 const QUIET_KINDS = new Set(['heard', 'said', 'unsent', 'off', 'presence']); // 回来时值得翻的，是用户不在时它自己的经历
 const zone = require('./zone');
 const dayOf = (ms) => zone.dayOf(ms); // 按用户那边的日历
-const QUESTION = /[？?]|吗|什么|怎么|为什么|哪|谁|几|^(你|请|帮)/;
+const QUESTION = /[？?]|吗[。！!]?$|^(?:你|请|帮)(?!.*(?:明天|后天|大后天|下周|本周|周[一二三四五六日天]|\d+月\d+|下单|提醒|记得|别忘))|(?:什么|怎么|为什么|哪[里儿个天位]|谁)(?:.*(?:呢|呀|啊|吗|好)?$)/;
 const ABOUT_SELF = /(?<![帮给让叫对和跟替])我(?!们)|\b(i|i'm|my|me)\b/i;
+// 具象事件突显性：包含时间锚点、具体动作/计划/承诺/状态变更、数量单位的陈述，天然比纯寒暄更突出
+const SALIENT_FACT = /(?:明天|明早|明晚|后天|大后天|下周|本周|这周|周[一二三四五六日天]|星期[一二三四五六日天]|\d{1,2}月\d{1,2}[日号]?|\d{1,2}号|今晚|月底|下个月|点半|\d{1,2}点|下单|买了|定了|订了|约了|预约|报名|体检|复查|出差|搬家|换了|改到|改为|改期|取消|过敏|忌口|生病|发烧|住院|感冒|考试|面试|答辩|聚餐|生日|纪念日|快递|驿站|房租|还款|到期|截止|养了|带了|送了|借了|还了|想去|打算|准备|计划|决定|答应|提醒|记得|别忘|工资|涨薪|离职|入职|加班|手术|修好|坏了|丢了|\d{1,6}(?:块|元|万|千|百|斤|公斤|kg|公里|km|米|天|周|个月|年|次|杯|台|只|本|集|页|岁))/i;
+const PROSPECTIVE = /(?:到|寄|快递|驿站|开会|面试|考试|复查|体检|看病|约|见面|聚餐|出发|出差|航班|火车|高铁|截止|到期|交|还|付|买|取|拿|去|办|修|答辩|汇报|演讲|生日|纪念日|提醒|别忘|记得|打算|准备|计划|要|得|会|放假|上映|发售|发货|收货|上门|安装|上课|值班|领|签)/;
+const DONE_EVENT = /(?:收到了|取到了|拿到了|办完了|结束了|考完了|取消了|不去了|退了|退款|已经去|做完了|寄到了|还完了|交完了)/;
+const NEGATED_PLAN = /(?:不去|不要去|不打算|不准备|不参加|不办|不买|不考|不看|不见|不吃|不开|不来|没法去|去不了|改天再|算了|取消|作罢)/;
+const PRONOUN = /(?:^|[^\u4e00-\u9fa5])(?:她|他|它|他们|她们|这[个家台只位杯本件]|那[个家台只位杯本件])/;
+const ENT_STOP = new Set(['这个', '那个', '今天', '昨天', '昨晚', '明天', '后天', '刚才', '刚刚', '最近', '以后', '之前', '现在', '自己', '大家', '他们', '她们', '我们', '你们', '东西', '事情', '时候', '地方', '一下', '一起', '一直', '已经', '可以', '没有', '不是', '如果', '因为', '所以', '但是', '然后', '怎么', '什么', '为什么', '一点', '一些', '感觉', '觉得', '应该', '可能', '还是', '就是', '其实', '不过', '顺便', '准备', '打算']);
+const CN_NUM = { 一: 1, 二: 2, 两: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+const CN_WEEK = { 日: 0, 天: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6 };
+
+/** 提取一句话里的具象实体词（人名/宠物/物品/地点），供工作记忆跨句、跨轮指代绑定。 */
+function extractEntities(text) {
+  const s = String(text || '');
+  const found = [];
+  const push = (w) => {
+    const clean = String(w || '').trim();
+    if (!clean || clean.length < 2 || clean.length > 16 || ENT_STOP.has(clean)) return;
+    if (!found.includes(clean)) found.push(clean);
+  };
+  let m;
+  const subj = /(?:^|[，,、。！？\s])([\u4e00-\u9fa5]{2,4}?)(?=(?:今天|昨天|昨晚|刚才|最近|明天|后天|又|也|说|给|带|买|送|去|来|在|是|把|帮|问|发|打|吃|喝|住|养|约|要|会))/g;
+  while ((m = subj.exec(s))) push(m[1]);
+  const obj = /(?:给|帮|和|跟|找|约|问|看|带|去|住|买[了台个只本杯]?|养[了只]?)([\u4e00-\u9fa5]{2,4})/g;
+  while ((m = obj.exec(s))) push(m[1]);
+  const quoted = /[「『“《]([^」』”》]{2,12})[」』”》]/g;
+  while ((m = quoted.exec(s))) push(m[1]);
+  const en = /\b[A-Z][A-Za-z0-9_-]{2,14}\b/g;
+  while ((m = en.exec(s))) push(m[0]);
+  return found.slice(0, 6);
+}
+
+/** 校验公历年月日是否合法（拒绝 2月31日 这类滚月日期），合法则返回对应 UTC 中午时间戳。 */
+function validUtcNoon(year, mon1, day) {
+  const dt = new Date(Date.UTC(year, mon1 - 1, day, 12, 0, 0));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== mon1 - 1 || dt.getUTCDate() !== day) return null;
+  return dt.getTime();
+}
+
+/** 从话语中解析未来时间点（前瞻记忆触发日），返回 { dueAt, dueDay } 或 null。 */
+function extractDue(text, nowMs) {
+  const s = String(text || '').trim();
+  if (!s || !PROSPECTIVE.test(s) || DONE_EVENT.test(s) || NEGATED_PLAN.test(s)) return null;
+  if (/(?:昨天|昨晚|前天|上周|上个月|去年|之前|以前)/.test(s) && !/(?:明天|后天|大后天|下周|本周|这周|今晚|\d+月\d+|\d+天后|月底)/.test(s)) return null;
+  const p = zone.parts(nowMs);
+  if (!p || !Number.isFinite(p.year)) return null;
+  // 按用户当地日历做整天加减，避免夏令时 23h/25h 导致跨日偏移
+  const noonUtc = Date.UTC(p.year, p.month - 1, p.day, 12, 0, 0);
+  const wallOffsetMs = Date.UTC(p.year, p.month - 1, p.day, p.hour || 0, p.minute || 0, 0) - nowMs;
+  const byDays = (delta) => {
+    if (!Number.isFinite(delta) || delta < 0 || delta > 180) return null;
+    const targetNoon = Date.UTC(p.year, p.month - 1, p.day + delta, 12, 0, 0);
+    const dueDay = new Date(targetNoon).toISOString().slice(0, 10);
+    const dueAt = targetNoon - wallOffsetMs;
+    return { dueAt, dueDay };
+  };
+  let m;
+  if (/大后天/.test(s)) return byDays(3);
+  if (/后天/.test(s)) return byDays(2);
+  if (/明天|明早|明晚/.test(s)) return byDays(1);
+  if (/今晚|今天下午|今天晚上/.test(s)) return byDays(0);
+  if ((m = s.match(/(\d{1,2}|[一二两三四五六七八九十])天[后之以]后?/))) {
+    const n = /^\d+$/.test(m[1]) ? Number(m[1]) : (CN_NUM[m[1]] || 0);
+    if (n >= 1 && n <= 60) return byDays(n);
+  }
+  if ((m = s.match(/下(?:周|星期)([一二三四五六日天])/))) {
+    const target = CN_WEEK[m[1]];
+    const cur = p.weekday === 0 ? 7 : p.weekday;
+    const tgt = target === 0 ? 7 : target;
+    return byDays(7 - cur + tgt);
+  }
+  if ((m = s.match(/(?:这|本)?(?:周|星期)([一二三四五六日天])/))) {
+    const target = CN_WEEK[m[1]];
+    const cur = p.weekday === 0 ? 7 : p.weekday;
+    const tgt = target === 0 ? 7 : target;
+    const diff = tgt - cur;
+    return byDays(diff >= 0 ? diff : diff + 7);
+  }
+  if ((m = s.match(/下个月(\d{1,2})[日号]/))) {
+    const day = Number(m[1]);
+    const ny = p.month === 12 ? p.year + 1 : p.year;
+    const nm = p.month === 12 ? 1 : p.month + 1;
+    const target = validUtcNoon(ny, nm, day);
+    if (target !== null) return byDays(Math.round((target - noonUtc) / DAY));
+    return null;
+  }
+  if ((m = s.match(/(\d{1,2})月(\d{1,2})[日号]/))) {
+    const mon = Number(m[1]), day = Number(m[2]);
+    if (mon >= 1 && mon <= 12 && day >= 1 && day <= 31) {
+      let target = validUtcNoon(p.year, mon, day);
+      if (target === null) return null;
+      let diff = Math.round((target - noonUtc) / DAY);
+      if (diff < -30) {
+        target = validUtcNoon(p.year + 1, mon, day);
+        if (target === null) return null;
+        diff = Math.round((target - noonUtc) / DAY);
+      }
+      if (diff >= 0 && diff <= 180) return byDays(diff);
+    }
+    return null;
+  }
+  if (/月底/.test(s)) {
+    const endOfMonth = Date.UTC(p.year, p.month, 0, 12, 0, 0);
+    return byDays(Math.max(0, Math.round((endOfMonth - noonUtc) / DAY)));
+  }
+  return null;
+}
 
 const STOP = new Set(['the', 'and', 'for', 'that', 'this', 'with', 'are', 'was', '一个', '这个', '那个', '我们', '他们', '因为', '所以', '但是', '就是', '可以', '没有', '什么']);
 const pairKey = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
@@ -240,6 +355,44 @@ function pairIndex(owner, field, keyOf) {
   for (; c.n < arr.length; c.n++) {
     const k = keyOf(arr[c.n]);
     if (!c.map.has(k)) c.map.set(k, arr[c.n]);
+  }
+  return c.map;
+}
+// contacts 连通分量与 inhibitions 索引：与直接线性扫描结果完全一致，避免长对话下 O(N^2) 退化
+const groupCaches = new WeakMap();
+function cmpId(a, b) {
+  if (a.charCodeAt(0) === 115 && b.charCodeAt(0) === 115) {
+    const na = Number(a.slice(1)), nb = Number(b.slice(1));
+    if (Number.isInteger(na) && Number.isInteger(nb)) return na - nb;
+  }
+  return a.localeCompare(b, 'en', { numeric: true });
+}
+function groupCacheOf(owner) {
+  const arr = owner.contacts;
+  let c = groupCaches.get(owner);
+  if (!c || c.arr !== arr || c.n !== arr.length) {
+    const adj = new Map();
+    for (const [a, b] of arr) {
+      let la = adj.get(a); if (!la) adj.set(a, (la = [])); la.push(b);
+      let lb = adj.get(b); if (!lb) adj.set(b, (lb = [])); lb.push(a);
+    }
+    c = { arr, n: arr.length, adj, groups: new Map(), sets: new Map() };
+    groupCaches.set(owner, c);
+  }
+  return c;
+}
+function competeIndex(owner) {
+  const arr = owner.inhibitions;
+  let byField = pairIndexes.get(owner);
+  if (!byField) pairIndexes.set(owner, (byField = {}));
+  let c = byField._compete;
+  if (!c || c.arr !== arr || c.n > arr.length) c = byField._compete = { arr, n: 0, map: new Map() };
+  for (; c.n < arr.length; c.n++) {
+    const x = arr[c.n];
+    if (x && x.kind === 'compete') {
+      const k = `${x.from}|${x.to}`;
+      if (!c.map.has(k)) c.map.set(k, x);
+    }
   }
   return c.map;
 }
@@ -472,8 +625,9 @@ class Memory {
     this.nextNote = state.nextNote || 1;
     this.desk = state.desk || [];
     this.nextDesk = state.nextDesk || 1;
+    this._recentEntities = Array.isArray(state.recentEntities) ? state.recentEntities.slice(-12) : [];
     this.voice = { avg: null, turns: 0, days: [], ...(state.voice || {}) };
-    this.sound = { chosen: null, past: [], ...(state.sound || {}) }; // 她自己挑的声音
+    this.sound = { chosen: null, past: [], ...(state.sound || {}) }; // 它自己挑的声音
     this.development = { regions: {}, ...(state.development || {}) };
     this.learning = { acts: {}, lastAct: null, novelty: 0, noveltyAt: this.clock(), heard: [], reflectedAt: this.clock(), ...(state.learning || {}) };
     this.chem = state.chem || {}; // 神经递质
@@ -494,7 +648,8 @@ class Memory {
   toJSON() {
     const { sources, tunnels, contacts, position, nextId, tick, detours, scars, tips, psyche, cache, nextThought, archive, lastChat, lastSeen, musing, desk, nextDesk, notebook, nextNote, images, nextImage, alive, born, inner, presence, learning, voice, development, sound, chem, inhibitions } = this;
     const stage = this.stage ? { ...this.stage, offers: [] } : null;
-    return { me: this.me, stage, chem, inhibitions, sound, voice, development, sources, tunnels, contacts, position, nextId, tick, detours, scars, tips, psyche, cache, nextThought, archive, lastChat, lastSeen, musing, desk, nextDesk, notebook, nextNote, images, nextImage, alive, born, inner, presence, learning };
+    const recentEntities = this._recentEntities && this._recentEntities.length ? this._recentEntities.slice(-12) : undefined;
+    return { me: this.me, stage, chem, inhibitions, sound, voice, development, sources, tunnels, contacts, position, nextId, tick, detours, scars, tips, psyche, cache, nextThought, archive, lastChat, lastSeen, musing, desk, nextDesk, notebook, nextNote, images, nextImage, alive, born, inner, presence, learning, ...(recentEntities ? { recentEntities } : {}) };
   }
 
   /** 以前写死的性格轴、需要、信任都不要了：旧值收进 legacy 备查，不再参与任何规则。 */
@@ -542,7 +697,7 @@ class Memory {
       t.at = t.at || now;
       adopt(t);
     }
-    // 脑区的定义改了（不是她经历的事，是对“脑区管什么”的更正）：
+    // 脑区的定义改了（不是它经历的事，是对“脑区管什么”的更正）：
     // 小脑改叫纹状体；杏仁核、扣带回不再存内容，里面的记忆就地归到它们内容该在的区
     const dev = this.development.regions;
     for (const [old, now2] of Object.entries(RENAMED)) {
@@ -570,7 +725,7 @@ class Memory {
     this._backfillDevelopment();
     this._innateRegions();
     for (const t of this.tunnels) delete t.labile; // 宽度不再有“未定型”的部分：只有深度有
-    // 沉寂的定义改成“可及性到底”：已经细到底、又不是试探的，就地算沉寂（对定义的更正，不当作她经历的事）
+    // 沉寂的定义改成“可及性到底”：已经细到底、又不是试探的，就地算沉寂（对定义的更正，不当作它经历的事）
     for (const t of this.tunnels) if (!t.dormant && !t.tentative && t.width <= RULES.minScale + 0.01) t.dormant = true;
     // 旧隧道没有使用记录：按粗细估一个，并当作早已定型
     for (const t of this.tunnels) {
@@ -1253,9 +1408,12 @@ class Memory {
     const literal = related && related.size ? CONTEXT.literal : 1;
     for (const t of probe) cues.set(t, literal);
     if (related) for (const t of related) if (!cues.has(t)) cues.set(t, CONTEXT.semantic);
-    // 每个词出现在多少个神经元里：到处都有的词不算数
+    // 每个词出现在多少个神经元里：按对数特异度（IDF）加权——
+    // 既避免高频泛用词淹没起点，也避免大脑长到上千记忆后，反复出现的人名/宠物/主题被 1/df 压死
     const spread = new Map([...cues.keys()].map((t) => [t, 0]));
     for (const own of tokens.values()) for (const t of cues.keys()) if (own.has(t)) spread.set(t, spread.get(t) + 1);
+    const totalN = Math.max(10, all.length);
+    const logDen = Math.log(1 + totalN);
     const feeling = this._strongest();
     const focus = this.focus();
     const ctx = this._contextNow();
@@ -1264,7 +1422,9 @@ class Memory {
       let weight = 0;
       for (const [t, w] of cues) {
         if (!tokens.get(s.id).has(t)) continue;
-        weight += w / spread.get(t);
+        const df = spread.get(t);
+        const idf = df / totalN > 0.35 ? 0.05 : Math.log(1 + totalN / df) / logDen;
+        weight += w * idf;
       }
       // 意思相近：和一个它自己联想到的说法一样算
       if (meaning && meaning.has(s.id)) weight += CONTEXT.semantic * meaning.get(s.id);
@@ -1280,11 +1440,13 @@ class Memory {
   }
 
   /** 两件记忆算不算对手：贴在同一团，或内容相似。 */
-  _rivals(a, b) {
-    if (this.group(a).includes(b)) return true;
+  _rivals(a, b, tokMap = null) {
+    if (this._groupSet(a).has(b)) return true;
     const fa = this.sources[a] && this.sources[a].fragments[0];
     const sb = this.sources[b];
-    return !!(fa && sb && sb.fragments.length && similarity(fa, sourceTokens(sb.fragments)) >= CONTEST.similar);
+    if (!fa || !sb || !sb.fragments.length) return false;
+    const tb = tokMap ? tokMap.get(b) : sourceTokens(sb.fragments);
+    return similarity(fa, tb) >= CONTEST.similar;
   }
 
   /** 情境变了，抑制就压得没那么住（复燃）：x.ctx 是学到这条抑制时的情境。 */
@@ -1306,11 +1468,13 @@ class Memory {
     const strong = [...before]
       .filter(([id, v]) => v >= CONTEST.strongAt && this.sources[id] && this.sources[id].fragments.length)
       .sort((a, b) => b[1] - a[1]);
+    const tokMap = new Map(strong.map(([id]) => [id, sourceTokens(this.sources[id].fragments)]));
+    const compMap = learn ? competeIndex(this) : null;
     const lost = new Set();
     for (const [win, top] of strong) {
       if (lost.has(win)) continue;
       for (const [lose, v] of strong) {
-        if (lose === win || v > top || lost.has(lose) || !this._rivals(win, lose)) continue;
+        if (lose === win || v > top || lost.has(lose) || !this._rivals(win, lose, tokMap)) continue;
         const t = this._tunnel(win, lose);
         if (t && !t.dormant && t.width >= CONTEST.integratedWidth) {
           active.set(lose, Math.min(1, (active.get(lose) || v) + CONTEST.help * top));
@@ -1318,9 +1482,13 @@ class Memory {
         }
         lost.add(lose);
         if (!learn) continue;
-        const x = this.inhibitions.find((i) => i.kind === 'compete' && i.from === win && i.to === lose);
-        if (!x) this.inhibitions.push({ kind: 'compete', from: win, to: lose, strength: CONTEST.start, born: now, used: now, ctx: this._ctxIds(ctx) });
-        else {
+        const ck = `${win}|${lose}`;
+        const x = compMap.get(ck);
+        if (!x) {
+          const entry = { kind: 'compete', from: win, to: lose, strength: CONTEST.start, born: now, used: now, ctx: this._ctxIds(ctx) };
+          this.inhibitions.push(entry);
+          compMap.set(ck, entry);
+        } else {
           const k = fading(x.strength, x.used, now, CONTEST.halfLifeDays);
           x.strength = round(Math.min(CONTEST.max, k + CONTEST.perWin * (1 - k / CONTEST.max)));
           x.used = now;
@@ -1499,7 +1667,10 @@ class Memory {
   _restless() {
     const feeling = this._strongest();
     const emotion = feeling ? feeling.value : 0;
-    const thoughts = Math.min(1, (this.cache.reduce((sum, t) => sum + t.activity, 0) + this.desk.length) / PACE.fullThoughts);
+    // 用户的安排只是替用户记着日子，没到那天不算它心里挂着的事
+    const due = new Set(this.dueDesk().map((d) => d.id));
+    const onDesk = this.desk.filter((d) => !d.plan || due.has(d.id)).length;
+    const thoughts = Math.min(1, (this.cache.reduce((sum, t) => sum + t.activity, 0) + onDesk) / PACE.fullThoughts);
     const want = this._strongestWant();
     const longing = want ? want.w * DESIRE.pull : 0;
     return 1 - (1 - emotion) * (1 - thoughts) * (1 - longing);
@@ -1548,7 +1719,7 @@ class Memory {
 
   /**
    * 自己的时间里，要不要起来做点什么：默认只是走神（不费脑子）。
-   * 心绪越乱、念头越多、越想要什么、或者答应过用户什么，越可能起身去做；起身后做不做、做什么还是她自己定。
+   * 心绪越乱、念头越多、越想要什么、或者答应过用户什么，越可能起身去做；起身后做不做、做什么还是它自己定。
    */
   urge() {
     const promised = this.desk.some((d) => d.promised) ? URGE.promised : 0;
@@ -1618,38 +1789,57 @@ class Memory {
     return moments.map((e) => `- ${whenAt(e.at, now)}：${e.text}`).join('\n');
   }
 
-  // ---------- 本子 ----------
+  // ---------- 图书馆（可自由新建多本书；篇数与总字数均设安全上限） ----------
 
-  writeNote({ title, subtitle, text, id } = {}) {
+  _notebookTotalChars() {
+    let total = 0;
+    for (const n of this.notebook) total += String(n.text || '').length;
+    return total;
+  }
+
+  writeNote({ book, title, subtitle, text, id } = {}) {
     const added = String(text || '').trim();
     if (!added) throw new Error('内容不能为空');
     const now = this.clock();
     const sub = String(subtitle || '').trim().slice(0, NOTEBOOK.subtitleChars);
+    const bk = String(book || '').trim().slice(0, NOTEBOOK.bookChars);
     if (id) {
       const piece = this.notebook.find((n) => n.id === String(id));
-      if (!piece) throw new Error(`本子上没有 ${id}`);
-      if (piece.text.length + added.length > NOTEBOOK.chars) throw new Error('这一篇写满了，新开一篇吧');
+      if (!piece) throw new Error(`图书馆里没有 ${id}`);
+      if (piece.text.length + 2 + added.length > NOTEBOOK.chars) throw new Error('这一篇写太长了，新开一章吧');
+      if (this._notebookTotalChars() + 2 + added.length > NOTEBOOK.totalChars) throw new Error('图书馆总字数已达上限，请先精简或撤下旧篇目再写');
       piece.text += `\n\n${added}`;
       if (sub && !piece.subtitle) piece.subtitle = sub; // 没有副标题的旧篇可以补一个，已有的不能改
+      if (bk) piece.book = bk;
+      else if (!piece.book) piece.book = NOTEBOOK.defaultBook;
       piece.touched = now;
       return { piece, added };
     }
-    if (added.length > NOTEBOOK.chars) throw new Error('一次写太长了');
-    if (this.notebook.length >= NOTEBOOK.pieces) throw new Error('本子写满了，只能接着写已有的篇目');
+    if (added.length > NOTEBOOK.chars) throw new Error('单篇一次写太长了，可以分章来写');
+    if (this.notebook.length >= NOTEBOOK.pieces) throw new Error('图书馆书架放满了，可以整理旧篇或接着写已有的篇目');
+    if (this._notebookTotalChars() + added.length > NOTEBOOK.totalChars) throw new Error('图书馆总字数已达上限，请先精简或撤下旧篇目再写');
     const name = String(title || '').trim() || added.split('\n')[0];
-    const piece = { id: `n${this.nextNote++}`, title: name.slice(0, NOTEBOOK.titleChars), ...(sub ? { subtitle: sub } : {}), text: added, at: now, touched: now };
+    const piece = {
+      id: `n${this.nextNote++}`,
+      book: bk || NOTEBOOK.defaultBook,
+      title: name.slice(0, NOTEBOOK.titleChars),
+      ...(sub ? { subtitle: sub } : {}),
+      text: added,
+      at: now,
+      touched: now,
+    };
     this.notebook.push(piece);
     return { piece, added };
   }
 
-  /** 改本子：换掉或删掉一段（find 要刚好出现一次），改标题副标题，或撕掉整篇。 */
-  editNote({ id, find, replace = '', title, subtitle, tear } = {}) {
+  /** 改图书馆藏书：换掉或删掉一段（find 要刚好出现一次），改书名/标题/副标题，或撤下整篇。 */
+  editNote({ id, book, find, replace = '', title, subtitle, tear } = {}) {
     const i = this.notebook.findIndex((n) => n.id === String(id));
-    if (i < 0) throw new Error(`本子上没有 ${id}`);
+    if (i < 0) throw new Error(`图书馆里没有 ${id}`);
     const piece = this.notebook[i];
     if (tear) {
       this.notebook.splice(i, 1);
-      return { torn: true, id: piece.id, title: piece.title };
+      return { torn: true, id: piece.id, book: piece.book || NOTEBOOK.defaultBook, title: piece.title };
     }
     const what = [];
     if (find != null && String(find) !== '') {
@@ -1659,10 +1849,15 @@ class Memory {
       if (count > 1) throw new Error(`这段话在那篇里出现了 ${count} 次，多带几个字让它只出现一次`);
       const to = String(replace || '');
       const text = piece.text.replace(from, () => to).replace(/\n{3,}/g, '\n\n').trim();
-      if (!text) throw new Error('改完就空了；想不要这篇就用 tear 撕掉');
+      if (!text) throw new Error('改完就空了；想不要这篇就用 tear 撤下');
       if (text.length > NOTEBOOK.chars) throw new Error('改完太长了');
+      if (this._notebookTotalChars() - piece.text.length + text.length > NOTEBOOK.totalChars) throw new Error('改完超出图书馆总字数上限');
       piece.text = text;
       what.push(to ? '换了一段' : '删了一段');
+    }
+    if (book != null && String(book).trim()) {
+      piece.book = String(book).trim().slice(0, NOTEBOOK.bookChars);
+      what.push(`归入《${piece.book}》`);
     }
     if (title != null && String(title).trim()) {
       piece.title = String(title).trim().slice(0, NOTEBOOK.titleChars);
@@ -1673,31 +1868,45 @@ class Memory {
       if (sub) piece.subtitle = sub; else delete piece.subtitle;
       what.push(sub ? '改了副标题' : '去掉了副标题');
     }
-    if (!what.length) throw new Error('要写清楚改什么：find/replace、title、subtitle，或 tear');
+    if (!what.length) throw new Error('要写清楚改什么：book、find/replace、title、subtitle，或 tear');
     piece.touched = this.clock();
-    return { id: piece.id, title: piece.title, what: what.join('、'), chars: piece.text.length };
+    return { id: piece.id, book: piece.book || NOTEBOOK.defaultBook, title: piece.title, what: what.join('、'), chars: piece.text.length };
   }
 
   noteDetail(id) {
     const piece = this.notebook.find((n) => n.id === id);
-    return piece ? { id: piece.id, title: piece.title, subtitle: piece.subtitle || '', text: piece.text, ago: agoText(this.clock() - piece.touched) } : null;
+    return piece ? { id: piece.id, book: piece.book || NOTEBOOK.defaultBook, title: piece.title, subtitle: piece.subtitle || '', text: piece.text, ago: agoText(this.clock() - piece.touched) } : null;
   }
 
-  /** 整本，按写下的先后。 */
+  /** 图书馆全部篇目，按写下的先后，保留所属书名。 */
   bookPieces() {
-    return [...this.notebook].sort((a, b) => a.at - b.at).map(({ id, title, subtitle = '', text, at }) => ({ id, title, subtitle, text, at }));
+    return [...this.notebook].sort((a, b) => a.at - b.at).map(({ id, book, title, subtitle = '', text, at }) => ({
+      id, book: book || NOTEBOOK.defaultBook, title, subtitle, text, at,
+    }));
   }
 
   _notesByRecent() {
     return [...this.notebook].sort((a, b) => b.touched - a.touched);
   }
 
-  notebookPrompt() {
-    if (!this.notebook.length) return '（还没写过）';
+  notebookPrompt(bookFilter = '') {
+    if (!this.notebook.length) return '（图书馆书架还是空的，想开几本书、写什么全由你决定）';
     const now = this.clock();
-    const shown = this._notesByRecent().slice(0, NOTEBOOK.listed).map((n) => `- ${n.id}《${n.title}》${n.subtitle ? `（${n.subtitle}）` : ''}${n.text.length} 字，${agoText(now - n.touched)}写的`);
-    const more = this.notebook.length - shown.length;
-    return shown.join('\n') + (more > 0 ? `\n（还有更早的 ${more} 篇）` : '');
+    const filter = String(bookFilter || '').trim();
+    const counts = new Map();
+    for (const n of this.notebook) {
+      const bk = n.book || NOTEBOOK.defaultBook;
+      counts.set(bk, (counts.get(bk) || 0) + 1);
+    }
+    const list = filter ? this._notesByRecent().filter((n) => (n.book || NOTEBOOK.defaultBook) === filter) : this._notesByRecent();
+    if (filter && !list.length) return `（图书馆里还没有《${filter}》这本书；现有书目：${[...counts.keys()].map((b) => `《${b}》`).join('、')}）`;
+    const head = filter
+      ? `《${filter}》共 ${list.length} 篇：`
+      : `图书馆共 ${counts.size} 本书、${this.notebook.length} 篇（书目：${[...counts.entries()].map(([b, c]) => `《${b}》${c}篇`).join(' · ')}）：`;
+    const limit = filter ? 50 : NOTEBOOK.listed;
+    const shown = list.slice(0, limit).map((n) => `- [${n.book || NOTEBOOK.defaultBook}] ${n.id}《${n.title}》${n.subtitle ? `（${n.subtitle}）` : ''}${n.text.length} 字，${agoText(now - n.touched)}写的`);
+    const more = list.length - shown.length;
+    return `${head}\n${shown.join('\n')}${more > 0 ? `\n（还有更早的 ${more} 篇，可用 read_notebook 指定 book 查看）` : ''}`;
   }
 
   // ---------- 手边与离开的日子 ----------
@@ -1707,8 +1916,8 @@ class Memory {
   }
 
   /** 把没说完的想法放到手边。差不多的事不重复放；放满时，最久没碰的退回思绪缓存。 */
-  /** 放到手边。promised：这是答应过用户的事，和自己随手放下的想法不一样。 */
-  putDown(text, keywords = [], { promised = false } = {}) {
+  /** 放到手边。promised：这是答应过用户的事；dueAt/dueDay：前瞻记忆的到期时间点；plan：用户自己说的安排（不是它答应的）。 */
+  putDown(text, keywords = [], { promised = false, dueAt = null, dueDay = null, plan = false } = {}) {
     const clean = String(text || '').trim();
     if (!clean) throw new Error('要放下的内容不能为空');
     const now = this.clock();
@@ -1716,6 +1925,7 @@ class Memory {
     if (same) {
       same.touched = now;
       if (promised) same.promised = true;
+      if (dueAt) { same.dueAt = dueAt; same.dueDay = dueDay || dayOf(dueAt); }
       return same;
     }
     const item = {
@@ -1727,14 +1937,33 @@ class Memory {
       notes: [],
       near: this._nearIds(clean),
       ...(promised ? { promised: true } : {}),
+      ...(plan && !promised ? { plan: true } : {}),
+      ...(dueAt ? { dueAt, dueDay: dueDay || dayOf(dueAt) } : {}),
     };
     this.desk.push(item);
-    if (this.desk.length > DESK.max) {
-      // 放满了，最久没碰的退回去；答应过别人的分量重，先退自己的
-      const own = this.desk.filter((d) => !d.promised);
-      this._returnToThoughts((own.length ? own : this.desk).reduce((a, b) => (b.touched < a.touched ? b : a)));
+    // 手边上限：普通念头最多 DESK.max 条；挂着未来时间点的前瞻事项不挤普通名额，单独保留最多 24 条未到期事项
+    const regular = this.desk.filter((d) => !d.dueAt);
+    if (regular.length > DESK.max) {
+      const own = regular.filter((d) => !d.promised);
+      this._returnToThoughts((own.length ? own : regular).reduce((a, b) => (b.touched < a.touched ? b : a)));
+    }
+    const scheduled = this.desk.filter((d) => d.dueAt);
+    if (scheduled.length > 24) {
+      const past = scheduled.filter((d) => d.dueAt < now);
+      const out = past.length
+        ? past.reduce((a, b) => (b.dueAt < a.dueAt ? b : a)) // 过了的里面最早的
+        : scheduled.reduce((a, b) => (b.dueAt > a.dueAt ? b : a)); // 都没到就退最远的
+      this._returnToThoughts(out);
     }
     return item;
+  }
+
+  /** 前瞻记忆：时钟走到某件手边事项的那一天（或过了时间点 18 小时内），由时间本身唤醒。 */
+  dueDesk(now = this.clock()) {
+    const today = dayOf(now);
+    return this.desk
+      .filter((d) => d.dueAt && (d.dueDay === today || (now >= d.dueAt && now - d.dueAt <= 0.75 * DAY)))
+      .sort((a, b) => Math.abs(a.dueAt - now) - Math.abs(b.dueAt - now));
   }
 
   _deskText(item) {
@@ -1769,7 +1998,8 @@ class Memory {
   }
 
   _fadeDesk(now) {
-    const stale = this.desk.filter((d) => now - d.touched >= DESK.forgetDays * DAY);
+    // 挂着未来时间点的前瞻事项在到期后 2 天内不会被提前搁置
+    const stale = this.desk.filter((d) => (d.dueAt ? now - d.dueAt >= 2 * DAY : now - d.touched >= DESK.forgetDays * DAY));
     for (const item of stale) {
       this._returnToThoughts(item);
       this._log('搁置', `手边的一件事搁太久，退回思绪里了：${item.text.slice(0, 30)}`, item.near.filter((id) => this.sources[id]));
@@ -1789,9 +2019,11 @@ class Memory {
   deskPrompt() {
     const now = this.clock();
     if (!this.desk.length) return '（空）';
+    const dueIds = new Set(this.dueDesk(now).map((d) => d.id));
     return this.desk.map((d) => {
       const notes = d.notes.map((n) => `\n  ${whenAt(n.at, now)}接着想到：${n.text}`).join('');
-      return `- ${d.id}（${whenAt(d.at, now)}，${d.promised ? '答应用户的，还没做' : '放下'}）${d.text}${notes}`;
+      const dueTag = d.dueDay ? (dueIds.has(d.id) ? `，到点了（${d.dueDay}）` : `，定在 ${d.dueDay}`) : '';
+      return `- ${d.id}（${whenAt(d.at, now)}，${d.promised ? '答应用户的，还没做' : d.plan ? '用户的安排' : '放下'}${dueTag}）${d.text}${notes}`;
     }).join('\n');
   }
 
@@ -1884,17 +2116,57 @@ class Memory {
   }
 
   /** 记下一闪而过的想法。再次想到相似内容时只让它重新活跃。 */
+  /** 更新短时工作记忆里的活跃实体窗（最近 45 分钟、最多 12 个），供指代绑定。 */
+  _trackEntities(text) {
+    const now = this.clock();
+    this._recentEntities = (this._recentEntities || []).filter((e) => now - e.at <= 45 * 60e3);
+    const fresh = extractEntities(text);
+    for (const word of fresh) {
+      this._recentEntities = this._recentEntities.filter((e) => e.word !== word);
+      this._recentEntities.push({ word, at: now });
+    }
+    if (this._recentEntities.length > 12) this._recentEntities = this._recentEntities.slice(-12);
+    return fresh;
+  }
+
   /**
    * 听到用户的话就自动进缓存，不依赖 AI 记得调用工具。
-   * 关于用户自己的陈述活跃度高，下一次结算就会沉淀；问题和太短的话不记。
+   * 关于用户自己的陈述活跃度高，下一次结算就会沉淀；带具体时间/动作/数值的具象事实有突显性加成，
+   * 整理时会留下；纯寒暄照常淡忘，问题和太短的话不记。
    */
   hear(message) {
+    const now = this.clock();
+    const msgEnts = this._trackEntities(message);
+    const activeEnts = (this._recentEntities || []).slice(-5).map((e) => e.word);
+    const sents = splitSentences(message);
     const heard = [];
-    for (const raw of splitSentences(message)) {
+    for (const raw of sents) {
       const text = raw.trim();
       if (text.length < 4 || QUESTION.test(text)) continue;
       const aboutSelf = ABOUT_SELF.test(text);
-      heard.push(this.jot(text, [], { origin: 'user', ...(aboutSelf ? { activity: 0.8 } : {}) }));
+      const salient = SALIENT_FACT.test(text);
+      // 句中含指代词（她/他/它/那家…）或拆句后缺主语实体时，把工作记忆里的活跃实体绑到线索词上
+      const needsBind = PRONOUN.test(text) || (sents.length > 1 && msgEnts.length > 0);
+      const kw = needsBind ? activeEnts.filter((w) => !text.includes(w)).slice(0, 4) : [];
+      const activity = aboutSelf ? 0.8 : (salient ? 0.66 : undefined);
+      heard.push(this.jot(text, kw, { origin: 'user', ...(activity ? { activity } : {}) }));
+      // 前瞻记忆：带未来时间点的事件挂到手边；若后续提到已完成/取消，只精确核销最匹配的一条，避免误清多条同类预约
+      if (DONE_EVENT.test(text) && this.desk.some((d) => d.dueAt)) {
+        let best = null;
+        for (const d of this.desk) {
+          if (!d.dueAt) continue;
+          const sim = similarity({ text, keywords: kw }, sourceTokens([{ text: d.text, keywords: d.keywords }]));
+          if (sim < 0.25) continue;
+          const dist = Math.abs(d.dueAt - now);
+          if (!best || sim > best.sim + 0.05 || (Math.abs(sim - best.sim) <= 0.05 && dist < best.dist)) {
+            best = { d, sim, dist };
+          }
+        }
+        if (best) this.clearDesk(best.d.id);
+      } else {
+        const due = extractDue(text, now);
+        if (due) this.putDown(text, [...new Set([...msgEnts, ...kw])].slice(0, 6), { plan: true, dueAt: due.dueAt, dueDay: due.dueDay });
+      }
     }
     return heard;
   }
@@ -1912,12 +2184,13 @@ class Memory {
   }
 
   /** 一来一回整段对话记成一件经历，问题也在里面，以后靠它想起“那次聊了什么”。 */
-  episode(heard, said) {
+  episode(heard, said, opts = {}) {
     const q = String(heard || '').trim();
     const a = String(said || '').trim();
     if (!q || !a) return null;
     const cut = (x, n) => (x.length > n ? `${x.slice(0, n)}…` : x);
-    return this.jot(`用户：${cut(q, 150)} ／ 我：${cut(a, 250)}`, [], { origin: 'talk' });
+    const kw = (this._recentEntities || []).slice(-6).map((e) => e.word);
+    return this.jot(`用户：${cut(q, 150)} ／ 我：${cut(a, 250)}`, kw, { origin: 'talk', ...(opts.activity ? { activity: opts.activity } : {}) });
   }
 
   jot(text, keywords = [], options = {}) {
@@ -2056,7 +2329,7 @@ class Memory {
 
   /**
    * 离线整理：回放、定型、远处偶尔连上、改写窗口关上、练熟的变自动、搬家。睡觉时做；
-   * 永不疲劳的不睡，就每过一天在醒着时做一次。情绪、心境、神经递质不在这里动（那是睡眠本身的事）。
+   * 没开精力与困意时不睡，就每过一天在醒着时做一次。情绪、心境、神经递质不在这里动（那是睡眠本身的事）。
    */
   offline() {
     const since = this.psyche.sleptAt || 0;
@@ -2618,7 +2891,7 @@ class Memory {
     return out.slice(-30);
   }
 
-  /** 上次反思之后，她上网看过、看到过、想到过的新鲜事：用来沉淀对世界的独立看法。 */
+  /** 上次反思之后，它上网看过、看到过、想到过的新鲜事：用来沉淀对世界的独立看法。 */
   worldEvidence() {
     const since = this.learning.reflectedAt || 0;
     const kinds = new Set(['looked', 'saw', 'remembered', 'thought']);
@@ -2773,7 +3046,7 @@ class Memory {
 
   snapshot() {
     return {
-      born: this.born, // 画面用它分辨是哪一个她（记住各自的摆放）
+      born: this.born, // 画面用它分辨是哪一个它（记住各自的摆放）
       tick: this.tick,
       clock: this.inner.view(this.clock()),
       lastChatAgo: this.lastChat ? agoText(this.clock() - this.lastChat) : null,
@@ -2790,7 +3063,7 @@ class Memory {
         near: d.near.filter((id) => this.sources[id]),
       })),
       sound: this.sound.chosen,
-      notebook: this._notesByRecent().map((n) => ({ id: n.id, title: n.title, chars: n.text.length, ago: agoText(this.clock() - n.touched) })),
+      notebook: this._notesByRecent().map((n) => ({ id: n.id, book: n.book || NOTEBOOK.defaultBook, title: n.title, chars: n.text.length, ago: agoText(this.clock() - n.touched) })),
       psyche: {
         emotions: EMOTIONS.map((name) => ({ name, value: this._e(name) })),
         blends: this.blends(),
@@ -3356,17 +3629,32 @@ class Memory {
     return { distance: dist.get(to), hops, narrowest: hops.reduce((w, h) => Math.min(w, h.width), Infinity) };
   }
 
-  group(id) {
-    const seen = new Set([id]);
+  _groupSet(id) {
+    const c = groupCacheOf(this);
+    let set = c.sets.get(id);
+    if (set) return set;
+    set = new Set([id]);
     const stack = [id];
     while (stack.length) {
       const cur = stack.pop();
-      for (const [a, b] of this.contacts) {
-        const other = a === cur ? b : b === cur ? a : null;
-        if (other && !seen.has(other)) { seen.add(other); stack.push(other); }
+      const neighbors = c.adj.get(cur);
+      if (!neighbors) continue;
+      for (const other of neighbors) {
+        if (!set.has(other)) { set.add(other); stack.push(other); }
       }
     }
-    return [...seen].sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+    for (const member of set) c.sets.set(member, set);
+    return set;
+  }
+
+  group(id) {
+    const c = groupCacheOf(this);
+    let arr = c.groups.get(id);
+    if (arr) return arr;
+    const set = this._groupSet(id);
+    arr = [...set].sort(cmpId);
+    for (const member of set) c.groups.set(member, arr);
+    return arr;
   }
 
   /** 经隧道读取：宽度决定一次能取回多少字；使用本身会让路径生长。 */
@@ -3524,9 +3812,18 @@ class Memory {
       const sim = similarity(probe, sourceTokens(s.fragments));
       if (sim) active.set(s.id, sim * 0.5);
     }
+    const semDirect = meaning ? new Map([...meaning].filter(([, v]) => v >= 0.35)) : null;
     this._spread(active);
     this._neGain(active);
     this._inhibit(active, { learn: false });
+    // 保护语义直达的强起点：侧抑制不应把“语义直接命中”的独立记忆完全压死
+    if (semDirect) {
+      for (const [id, sv] of semDirect) {
+        if (!this.sources[id] || !this.sources[id].fragments.length || this.sources[id].copyOf) continue;
+        const floor = 0.45 * sv;
+        if ((active.get(id) || 0) < floor) active.set(id, floor);
+      }
+    }
     const dist = this.position ? this.paths(this.position).dist : new Map();
     const worry = (s) => (this._tone(s)?.name === '忧' ? 1 + this._e('忧') : 1);
     const hits = [...active]
@@ -3534,8 +3831,9 @@ class Memory {
       .map(([id, act]) => {
         const s = this.sources[id];
         const sim = similarity(probe, sourceTokens(s.fragments));
+        const sem = (meaning && meaning.get(id)) || 0;
         const d = dist.has(id) ? dist.get(id) : null;
-        return { id, title: s.title, distance: d, sim: round(sim), rank: ((act + 0.3 * sim) / (1 + (d === null ? 20 : d) * 0.05)) * worry(s) };
+        return { id, title: s.title, distance: d, sim: round(sim), activation: round(act), rank: ((act + 0.3 * sim + 0.45 * sem) / (1 + (d === null ? 20 : d) * 0.05)) * worry(s) };
       })
       .sort((a, b) => b.rank - a.rank)
       .slice(0, limit);

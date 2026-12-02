@@ -1,11 +1,11 @@
-// 声音：不预设她是什么声音。打开的页面告诉这里浏览器里装了哪些声音，由用户在页面上替她定；她自己选不了、也换不了。
-// 她听不到声音本身。
+// 声音：不预设它是什么声音。打开的页面告诉这里浏览器里装了哪些声音，由用户在页面上替它定；它自己选不了、也换不了。
+// 它听不到声音本身。
 'use strict';
 
 const SOUND = { listed: 60, rate: [0.5, 2], pitch: [0, 2], tryChars: 120 };
 
 let available = [];
-let pack = null; // 本地声音（她自己下载的）
+let pack = null; // 本地声音（它自己下载的）
 const setPack = (p) => { pack = p; };
 const getPack = () => pack;
 const localVoices = () => (pack && pack.installed() ? pack.local() : []);

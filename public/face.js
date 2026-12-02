@@ -1,18 +1,24 @@
-// 她的脸：右栏顶上一块像素屏（80×54 个灯，裁到五官，填满整个窗口），没有脸框；表情全从真实状态来，不另编情绪：
+// 它的脸：右栏顶上一块像素屏（80×54 个灯，裁到五官，填满整个窗口），没有脸框；表情全从真实状态来，不另编情绪：
 //   情绪（喜怒忧思悲恐惊、羞愧内疚自豪感激孤单无聊的强度）→ 眼形、眉、嘴、脸红、眼泪、冷汗、视线
 //   心境 → 嘴角；精力、困意 → 眼皮和眨眼快慢；睡着 → 闭眼、Zz
-//   去甲肾上腺素 → 眼睛睁大、瞳孔变小；多巴胺 → 眼里有光；她在说话 → 嘴动；在想事 → 往上看；你在打字 → 看着你写
+//   去甲肾上腺素 → 眼睛睁大、瞳孔变小；多巴胺 → 眼里有光；它在说话 → 嘴动；在想事 → 往上看；你在打字 → 看着你写
 // 灯分四档：灭、暗（眼皮、阴影、鼻子）、中（眼白、嘴里、泪痕）、亮（睫毛线、瞳孔、眉、嘴线）；再加三种点缀色。
 // 脸是日漫画法（大眼珠、深瞳孔、高光、粗上睫毛、细眉、小嘴）；屏幕是黑底白灯的拟像素屏：
 // 每个灯是红绿蓝三根竖条，亮的灯会晕开，整屏有扫描线和暗角；
 // 只在真发生了什么（想起、出错、醒来）时整屏闪一下、错一下位，平时不乱闪。
-// 只读页面上已经有的数据；不往服务器写，也不影响她。
+// 待机小动作：没在说话、没在想事、没在听你说、醒着的时候，隔几秒做一个小动作（东张西望、歪头、眨两下、
+//   好奇地往上看冒个问号、心情好时哼歌冒音符或眯眼笑、无聊时叹气、困时打哈欠），平时还有很轻的呼吸起伏。
+//   小动作不改它的情绪：哪些能做看真实状态（心情不好不哼歌、不困不打哈欠、不无聊不叹气）。
+// 只读页面上已经有的数据；不往服务器写，也不影响它。
 const R = 2; // 每个“格”拆成 R×R 个灯：五官的位置还按 40×27 的格来定，线条、弧度按细灯画
-const W = 40 * R, H = 27 * R, CELL = 8;
-const OX = 4, OY = 1; // 五官按 48×28 的格定位，裁掉四周空着的
+const FACE_W = 40 * R, FACE_H = 27 * R, CELL = 8; // 脸本身占的灯数
+const FACE_OX = 4, FACE_OY = 1; // 五官按 48×28 的格定位，裁掉四周空着的
+
 const OFF = 0, DIM = 1, MID = 2, ON = 3;
 
 export function createFace(canvas, wordEl, whyEl) {
+  // 灯屏的大小可以变（通话时铺满整个屏幕）：多出来的灯匀在脸的四周，脸始终在正中
+  let W = FACE_W, H = FACE_H, OX = FACE_OX, OY = FACE_OY;
   canvas.width = W * CELL;
   canvas.height = H * CELL;
   const g = canvas.getContext('2d');
@@ -25,6 +31,11 @@ export function createFace(canvas, wordEl, whyEl) {
   let blinkUntil = 0, nextBlink = performance.now() + 2500;
   let wanderX = 0, wanderY = 0, nextWander = 0;
   let flash = null; // { color, until }
+  let plain = false; // 通话时铺满全屏：不闪边框、不故障、四角不压暗（只留扫描线）
+  // 待机小动作
+  let idle = null; // { kind, start, until }
+  let nextIdle = performance.now() + 4000;
+  let tilt = 0, bob = 0; // 歪头（剪切）、呼吸起伏（格）
   let colors = null; let colorsAt = 0;
 
   const e = (k) => data.emo[k] || 0;
@@ -56,13 +67,18 @@ export function createFace(canvas, wordEl, whyEl) {
     t.sweat = data.asleep ? 0 : clamp((fear + e('忧') * 0.7 - 0.45) * 2, 0, 1);
     // 阴影：难过、孤单、困的时候眼下发暗
     t.shade = clamp(sad * 0.9 + data.sleepy * 0.6 + e('孤单') * 0.5, 0, 1);
-    // 看哪：你在打字 → 往下看你写；她在想事 → 往上看；孤单、内疚 → 往下；不然偶尔瞟一下
+    // 看哪：你在打字 → 往下看你写；它在想事 → 往上看；孤单、内疚 → 往下；不然偶尔瞟一下
     if (now > nextWander) {
       nextWander = now + 1800 + Math.random() * 3200;
       const big = Math.random() < 0.35;
       wanderX = big ? (Math.random() < 0.5 ? -1 : 1) : 0;
       wanderY = big && Math.random() < 0.3 ? -1 : 0;
     }
+    // 待机小动作：能做的时候隔几秒挑一个；一有事（说话、想事、听你说、睡着）马上停
+    const free = !data.asleep && !data.talking && !data.busy && !data.listening && !reduce.matches;
+    if (!free) idle = null;
+    else if (idle && now > idle.until) { idle = null; nextIdle = now + 4500 + Math.random() * 6500; }
+    else if (!idle && now > nextIdle) idle = pickIdle(now, { bored, joy, sad, anger, fear });
     if (data.asleep) { t.lookX = 0; t.lookY = 0; }
     else if (data.listening) { t.lookX = -0.6; t.lookY = 1; }
     else if (data.busy) { t.lookX = 1; t.lookY = -1; }
@@ -70,7 +86,47 @@ export function createFace(canvas, wordEl, whyEl) {
     else if (e('孤单') > 0.4 || e('内疚') > 0.4 || shame > 0.5) { t.lookX = -0.7; t.lookY = 1; }
     else if (bored > 0.4) { t.lookX = 1; t.lookY = 0; }
     else { t.lookX = wanderX; t.lookY = wanderY + (think > 0.4 ? -1 : 0); }
+    tilt = 0;
+    if (idle) {
+      const ph = (now - idle.start) / (idle.until - idle.start); // 0 → 1
+      const env = Math.sin(Math.PI * Math.min(1, Math.max(0, ph))); // 进、停、出
+      switch (idle.kind) {
+        case 'scan': // 东张西望：先看一边，再慢慢扫到另一边
+          t.lookX = Math.cos(ph * Math.PI * 2) * -idle.dir; t.lookY = ph > 0.4 && ph < 0.6 ? -0.4 : 0; break;
+        case 'tilt': // 歪头，眼睛跟着往那边瞟一下，眉毛挑一点
+          tilt = idle.dir * 0.09 * env; t.lookX = idle.dir * 0.6; t.browY = Math.max(t.browY, 0.35 * env); break;
+        case 'curious': // 好奇：往上看、一边眉挑起，旁边冒个问号
+          t.lookX = idle.dir * 0.5; t.lookY = -1; t.browTilt = Math.max(t.browTilt, env); tilt = -idle.dir * 0.05 * env; break;
+        case 'glance': // 看你一眼，嘴角松一点
+          t.lookX = 0; t.lookY = 0.2; t.smile = Math.max(t.smile, t.smile + 0.35 * env); break;
+        case 'happy': // 心情好：眯眼笑一下
+          t.joy = Math.max(t.joy, env > 0.35 ? 1 : 0); t.smile = Math.max(t.smile, 0.6 * env); break;
+        case 'hum': // 哼歌：嘴撅成小 o，头一点一点，冒音符
+          t.mouthO = 0.45; t.lookY = -0.4; t.side = 0.2; tilt = Math.sin(ph * Math.PI * 6) * 0.04; break;
+        case 'sigh': // 叹气：眼皮耷一点、瞟向一边，呼出一小团气
+          t.open = Math.min(t.open, 0.55); t.lookX = idle.dir; t.lookY = 0.5; t.smile = Math.min(t.smile, -0.15); break;
+        case 'yawn': // 打哈欠：眯眼、嘴张大，眼角挤出一点泪
+          t.open = Math.min(t.open, env > 0.3 ? 0.08 : 1 - env); t.mouthO = env > 0.25 ? 1 : 0; t.lookY = -0.5; break;
+      }
+    }
+    bob = reduce.matches || data.asleep ? 0 : Math.sin(now / 1700) * 0.5; // 呼吸：上下一格细灯
     return t;
+  }
+
+  // 挑一个待机小动作。能挑哪些看真实状态
+  function pickIdle(now, { bored, joy, sad, anger, fear }) {
+    const calm = anger < 0.3 && fear < 0.3;
+    const good = data.mood > 0.15 && sad < 0.3 && calm;
+    const opts = [
+      ['scan', 3, 2600], ['tilt', 3, 2200], ['blink2', 2, 600], ['curious', 2, 2600], ['glance', 2, 1800],
+      ['happy', good ? 2 : 0, 1600], ['hum', good ? 2 : 0, 3600],
+      ['sigh', bored > 0.3 || sad > 0.4 ? 3 : 0, 2400],
+      ['yawn', data.sleepy > 0.45 ? 3 : 0, 2600],
+    ].filter((o) => o[1] > 0 && (!idle || o[0] !== idle.kind));
+    let r = Math.random() * opts.reduce((n, o) => n + o[1], 0);
+    const [kind, , dur] = opts.find((o) => (r -= o[1]) < 0) || opts[0];
+    if (kind === 'blink2') { blinkUntil = now + 110; nextBlink = now + 260; } // 眨两下：现在一下，紧跟着再一下
+    return { kind, start: now, until: now + dur, dir: Math.random() < 0.5 ? -1 : 1 };
   }
 
   function readColors() {
@@ -98,9 +154,18 @@ export function createFace(canvas, wordEl, whyEl) {
     return out;
   }
 
-  // 屏幕质感：扫描线（每三行一道暗线）和四角暗下去，画一次反复用
-  let overlay = null;
+  // 屏幕质感：扫描线（每三行一道暗线）和四角暗下去，画一次反复用；通话时只要扫描线
+  let overlay = null, plainOverlay = null;
   function screenOverlay() {
+    if (plain) {
+      if (plainOverlay) return plainOverlay;
+      plainOverlay = document.createElement('canvas');
+      plainOverlay.width = canvas.width; plainOverlay.height = canvas.height;
+      const p = plainOverlay.getContext('2d');
+      p.fillStyle = 'rgba(0,0,0,.28)';
+      for (let y = 0; y < plainOverlay.height; y += 3) p.fillRect(0, y, plainOverlay.width, 1);
+      return plainOverlay;
+    }
     if (overlay) return overlay;
     overlay = document.createElement('canvas');
     overlay.width = canvas.width; overlay.height = canvas.height;
@@ -152,6 +217,7 @@ export function createFace(canvas, wordEl, whyEl) {
     const px = new Map(); // "x,y"（细灯）→ 档位（数字）或颜色（字符串）
     // 坐标都按“格”给（可以带小数），落到最近的细灯上
     const put = (x, y, c = ON) => {
+      y += (x - 24) * tilt + bob; // 歪头（以脸中间为轴剪切）、呼吸起伏
       x = Math.round((x - OX) * R); y = Math.round((y - OY) * R);
       if (x < 0 || x >= W || y < 0 || y >= H) return;
       const k = x + ',' + y;
@@ -180,6 +246,7 @@ export function createFace(canvas, wordEl, whyEl) {
     if (!data.asleep && !reduce.matches && now > nextBlink) {
       blinkUntil = now + 110 + data.sleepy * 200;
       nextBlink = now + (2200 + Math.random() * 3800) * (1 + Math.max(0, (data.chem.ne ?? 0.5) - 0.5) * 2);
+      if (idle && idle.kind === 'yawn') blinkUntil = now; // 打哈欠时不眨
     }
     const blinking = now < blinkUntil;
     const open = blinking ? 0 : cur.open;
@@ -311,8 +378,9 @@ export function createFace(canvas, wordEl, whyEl) {
       else openMouth(1.3 + Math.max(0, cur.smile) * 0.3, my - 0.2, depth, cur.smile > 0.2);
     } else if (cur.mouthO > 0.35) {
       // 吃惊、害怕：一个小小的 o，越吃惊越圆
-      const d = cur.mouthO > 0.7 ? 1.3 : 0.9;
-      openMouth(cur.mouthO > 0.7 ? 0.9 : 1.1, my - d * 0.3, d, false);
+      const yawning = idle && idle.kind === 'yawn';
+      const d = yawning ? 2.2 : cur.mouthO > 0.7 ? 1.3 : 0.9;
+      openMouth(yawning ? 1.4 : cur.mouthO > 0.7 ? 0.9 : 1.1, my - d * 0.3, d, false);
     } else if (cur.smile > 0.45 && cur.joy > 0.3) {
       // 很开心：张开笑（上沿平、下沿圆），嘴里靠下一点舌头
       openMouth(1.8, my - 0.5, 1.2 + cur.smile * 0.4);
@@ -328,6 +396,30 @@ export function createFace(canvas, wordEl, whyEl) {
       if (cur.smile > 0.3) { put(xl - 0.5, mouthY(xl) - 0.5, MID); put(xr + 0.5, mouthY(xr) - 0.5, MID); } // 嘴角翘
       else if (cur.smile < -0.4) { put(xl - 0.5, mouthY(xl) + 0.5, MID); put(xr + 0.5, mouthY(xr) + 0.5, MID); }
     }
+    // 待机小动作的点缀（琥珀色）：问号、音符；叹气呼出的一小团气是灰的
+    if (idle) {
+      const ph = (now - idle.start) / (idle.until - idle.start);
+      const glyph = (rows, gx, gy, color) => rows.forEach((row, j) => [...row].forEach((ch, i) => { if (ch === '#') put(gx + i * STEP, gy + j * STEP, color); }));
+      const side = idle.dir > 0 ? 38 : 6;
+      if (idle.kind === 'curious' && ph > 0.2 && ph < 0.92) {
+        glyph(['.###.', '#...#', '....#', '...#.', '..#..', '.....', '..#..'], side, 4 - Math.min(1, ph * 3) * 0.5, colors.amber);
+      } else if (idle.kind === 'hum') {
+        for (let i = 0; i < 2; i++) {
+          const q = (ph * 1.6 + i * 0.5) % 1; // 每个音符往上斜着飘
+          if (q > 0.9) continue;
+          const nx = 37 + i * 2.5 + q * 2, ny = 10 - q * 6;
+          glyph(['..##', '..#.#', '..#..', '..#..', '###..', '###..'], nx, ny, colors.amber);
+        }
+      } else if (idle.kind === 'yawn' && ph > 0.45 && ph < 0.85) { // 眼角挤出一点泪光
+        put(12, 15, colors.glint); put(12.5, 15.5, MID); put(35.5, 15, colors.glint); put(35, 15.5, MID);
+      } else if (idle.kind === 'sigh' && ph > 0.3 && ph < 0.95) { // 叹气：嘴边呼出一小团气，往外飘、慢慢散
+        const q = (ph - 0.3) / 0.65, d = idle.dir;
+        const px0 = 23.75 + d * (3 + q * 4), py0 = 23 - q * 1.5;
+        const col = q < 0.6 ? MID : DIM;
+        glyph(['.##.', '#..#', '.##.'], px0 - 1, py0 - 0.75, col);
+        if (q > 0.3) glyph(['.#.', '#.#', '.#.'], px0 + d * 2.2 - 0.5, py0 - 1.2, DIM);
+      }
+    }
     // 睡着：Zz 慢慢往上飘（细线写的 Z）
     if (data.asleep) {
       const t = reduce.matches ? 0 : (now / 1400) % 1;
@@ -339,11 +431,7 @@ export function createFace(canvas, wordEl, whyEl) {
         for (let k = STEP; k < e; k += STEP) put(zx + e - k, yy + k, colors.amber);
       });
     }
-    // 在想事：右上角三个点一个个亮，没亮的是暗灰
-    if (data.busy && !data.asleep) {
-      const k = reduce.matches ? 3 : 1 + Math.floor(now / 400) % 3;
-      for (let i = 0; i < 3; i++) for (const [ox, oy] of [[0, 0], [0.5, 0], [0, 0.5], [0.5, 0.5]]) put(36 + i * 3 + ox, 3 + oy, i < k ? colors.amber : DIM);
-    }
+    // 在想事：不另外画点（右上角三个点看着像“无语”），眼睛往右上看就够了
 
     // 画：灭的灯是缓存好的底；亮的灯先整体晕开一层光，再一个个画成红绿蓝三根竖条
     g.globalCompositeOperation = 'source-over';
@@ -366,7 +454,7 @@ export function createFace(canvas, wordEl, whyEl) {
     for (const [x, y, color] of lit) subpixels(g, x, y, color, 1, 0.25);
     g.globalCompositeOperation = 'source-over';
     // 真发生了什么：边框闪一下，同时几条横带错开几格（画面“故障”一下）
-    if (flash && now < flash.until) {
+    if (flash && now < flash.until && !plain) {
       const left = (flash.until - now) / 600;
       if (!reduce.matches && left > 0.4) {
         for (let i = 0; i < 3; i++) {
@@ -388,10 +476,11 @@ export function createFace(canvas, wordEl, whyEl) {
   }
 
   let last = 0;
+  let onScreen = false;
+  new IntersectionObserver(([entry]) => { onScreen = entry.isIntersecting; }).observe(canvas);
   function tick(now) {
     requestAnimationFrame(tick);
-    if (document.hidden || !canvas.isConnected || canvas.offsetParent === null) return;
-    if (now - last < 50) return; // 20 帧就够
+    if (now - last < 50 || document.hidden || !onScreen) return; // 20 帧就够
     const dt = Math.min(0.2, (now - last) / 1000);
     last = now;
     const t = target(now);
@@ -416,8 +505,8 @@ export function createFace(canvas, wordEl, whyEl) {
     bits.push(`困意 ${data.sleepy.toFixed(2)}`);
     if (wordEl) wordEl.textContent = word;
     if (whyEl) whyEl.textContent = bits.join(' · ');
-    canvas.title = `她的脸：${word}（${bits.join(' · ')}）`;
-    canvas.setAttribute('aria-label', `她的表情：${word}`);
+    canvas.title = `它的脸：${word}（${bits.join(' · ')}）`;
+    canvas.setAttribute('aria-label', `它的表情：${word}`);
   }
   describe();
 
@@ -434,6 +523,30 @@ export function createFace(canvas, wordEl, whyEl) {
     setTalking(v) { data.talking = !!v; describe(); },
     setBusy(text) { data.busy = text || ''; },
     setListening(v) { data.listening = !!v; },
+    /** 通话时铺满全屏：不要边上的特效（闪边框、故障、四角暗角） */
+    setPlain(v) { plain = !!v; if (plain) flash = null; },
+    /**
+     * 把灯屏铺满 boxW×boxH（CSS 像素）的地方：灯的大小按“整张脸放得下、占高度约六成”来定，
+     * 剩下的地方补上更多的灯（宽高都加），脸在正中。返回画布该显示的大小；不传就回到原来的 80×54。
+     */
+    fit(boxW, boxH) {
+      let cols = FACE_W, rows = FACE_H, lamp = 0;
+      if (boxW > 0 && boxH > 0) {
+        lamp = Math.min(boxW * 0.88 / FACE_W, boxH * 0.58 / FACE_H);
+        cols = Math.ceil(boxW / lamp); rows = Math.ceil(boxH / lamp);
+        cols += (cols - FACE_W) % 2; rows += (rows - FACE_H) % 2; // 两边多出来的一样多
+      }
+      if (cols !== W || rows !== H) {
+        W = cols; H = rows;
+        OX = FACE_OX - (W - FACE_W) / 2 / R; OY = FACE_OY - (H - FACE_H) / 2 / R;
+        canvas.width = W * CELL; canvas.height = H * CELL;
+        base = null; overlay = null; plainOverlay = null; glowLayer = null;
+        draw(performance.now());
+      }
+      return lamp ? { width: W * lamp, height: H * lamp } : null;
+    },
+    /** 马上做一个待机小动作（scan、tilt、blink2、curious、glance、happy、hum、sigh、yawn），调试和演示用 */
+    play(kind, ms = 2600) { const now = performance.now(); idle = { kind, start: now, until: now + ms, dir: 1 }; },
     /** 真发生了什么时灯屏的边闪一下：recall 橘黄、error 红、wake 绿 */
     flash(kind) {
       if (!colors) readColors();

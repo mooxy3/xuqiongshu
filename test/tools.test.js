@@ -1,5 +1,5 @@
 'use strict';
-// 新工具：跑代码（沙盒）、交文件（Word/Excel/PPT/CSV）、定时、资料库，以及到点了她去做定好的事
+// 新工具：跑代码（沙盒）、交文件（Word/Excel/PPT/CSV）、定时、资料库，以及到点了它去做定好的事
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -59,7 +59,16 @@ test('交文件：docx、xlsx、pptx、csv 都存下来，能找到、能下载'
   assert.equal(fs.readFileSync(made.fileOf(csv.id).path, 'utf8'), '﻿名,值\n甲,"1,5"');
   assert.ok(fs.readFileSync(made.fileOf(deck.id).path).toString('latin1').includes('ppt/slides/slide2.xml'));
   assert.deepEqual(made.list().map((m) => m.id), [csv.id, deck.id, sheet.id, doc.id]);
-  await assert.rejects(made.make({ format: 'pdf', name: 'x', content: '# x' }), /浏览器/);
+  // 没有浏览器也交得出 PDF（自己排版）；浏览器排失败时也退回自己排
+  const pdfMd = '# 标题\n\n正文 **粗体** 和 English。\n\n| 项 | 金额 |\n|---|---|\n| 甲 | 1,200 |\n\n1. 一\n   - 一点一\n2. 二';
+  for (const m of [made, createMade({ dir: tmp(), pdf: async () => { throw new Error('浏览器坏了'); } })]) {
+    const p = await m.make({ format: 'pdf', name: 'x', content: pdfMd });
+    const buf = fs.readFileSync(m.fileOf(p.id).path);
+    assert.equal(p.name, 'x.pdf');
+    assert.ok(buf.subarray(0, 8).toString('latin1').startsWith('%PDF-1.4'));
+    assert.ok(buf.toString('latin1').trimEnd().endsWith('%%EOF'));
+    assert.match(buf.toString('latin1'), /\/Count 1 /);
+  }
   await assert.rejects(made.make({ format: 'pptx', name: 'x', slides: [] }), /slides/);
   // 重新打开还在
   assert.equal(createMade({ dir: path.dirname(made.fileOf(doc.id).path) }).find(doc.id).name, '报告.docx');
@@ -151,7 +160,7 @@ test('工具：make_file / run_code / schedule 在对话里能用，做的文件
   agent.setSchedule(null);
 });
 
-test('到点了：她去做定好的事，经历里记的是“到了定好的时间”，交回要说的话', async () => {
+test('到点了：它去做定好的事，经历里记的是“到了定好的时间”，交回要说的话', async () => {
   const seen = [];
   const server = http.createServer((req, res) => {
     let raw = '';
@@ -174,7 +183,7 @@ test('到点了：她去做定好的事，经历里记的是“到了定好的�
   assert.match(seen[0], /到了你定好的时间/);
 });
 
-test('定时：对方说“21:50 给我发消息”，她没定就想说“到点了”——提醒一次，她用 schedule 定下来', async () => {
+test('定时：对方说“21:50 给我发消息”，它没定就想说“到点了”——提醒一次，它用 schedule 定下来', async () => {
   zone.setZone('Asia/Shanghai');
   const sched = createSchedule();
   agent.setSchedule(sched);
@@ -203,7 +212,7 @@ test('定时：对方说“21:50 给我发消息”，她没定就想说“到�
   zone.setZone(null);
   assert.equal(reply, '好，定在 21:50，到时候发你');
   assert.equal(sched.size(), 1, '真的定下来了');
-  assert.ok(seen[0].tools.includes('schedule') && seen[0].told, '一开始就告诉她要用 schedule');
+  assert.ok(seen[0].tools.includes('schedule') && seen[0].told, '一开始就告诉它要用 schedule');
   assert.ok(!seen[0].nudged && seen[1].nudged, '没定就想回话，提醒了一次');
 });
 
@@ -236,6 +245,37 @@ test('Excel 读进来：远处一个空的带格式格子（XFD 列）不会让�
   const buf = ooxml.zip([['xl/workbook.xml', wb], ['xl/_rels/workbook.xml.rels', rels], ['xl/worksheets/sheet1.xml', sheet]]);
   const back = await extract(buf, 'x.xlsx');
   assert.equal(back.text, '# 工作表：表\na,2\n1');
+});
+
+test('一步里的几个读文件一起读，结果按发出的顺序；做事的工具还是一个一个来', async () => {
+  let now = 0;
+  let most = 0;
+  agent.setFiles({
+    read: async (id) => {
+      now++; most = Math.max(most, now);
+      await new Promise((r) => setTimeout(r, 30));
+      now--;
+      if (id === 'bad') throw new Error('没有这个文件');
+      return { id, name: id, from: 0, to: 1, total: 1, text: id };
+    },
+  });
+  const ctx = { memory: new Memory({}), emit: () => {}, signal: new AbortController().signal };
+  const calls = ['a', 'b', 'bad', 'c'].map((id, k) => ({ id: `t${k}`, name: 'read_file', args: { id } }));
+  calls.splice(2, 0, { id: 'x', name: 'check_clock', args: {} });
+  const out = await agent.runCalls(ctx, calls, []);
+  assert.deepEqual(out.map((r) => r.id), ['t0', 't1', 'x', 't2', 't3']);
+  assert.equal(most, 2); // a、b 一起；看表隔开；bad、c 一起
+  assert.ok(out[3].isError && /没有这个文件/.test(out[3].content));
+  assert.match(out[4].content, /"text":"c"/);
+  agent.setFiles(null);
+});
+
+test('PDF 用的 HTML：嵌套列表不占上一层的编号；数字列靠右', () => {
+  const html = ooxml.html('# 题\n\n1. 一\n   - 甲\n   - 乙\n2. 二\n\n| 项 | 金额 |\n|---|---|\n| 房租 | 3,000 |\n| 水电 | 260.5 |');
+  assert.match(html, /<ol><li>一<ul><li>甲<\/li><li>乙<\/li><\/ul><\/li><li>二<\/li><\/ol>/);
+  assert.match(html, /<td style="text-align:right">3,000<\/td>/);
+  assert.match(html, /<h1 class="title">题<\/h1>/);
+  assert.deepEqual(ooxml.blocks('| a | b | c |\n|:--:|--:|---|\n| x | 1 | 2 |')[0].align, ['center', 'right', 'right']);
 });
 
 test('Word/PDF：只有 http、https 的链接会变成链接', () => {

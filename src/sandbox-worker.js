@@ -3,14 +3,14 @@
 'use strict';
 
 const vm = require('vm');
+// 先把联网整个关掉（TCP、UDP、DNS、fetch），代码碰不到本机数据库和内网
+require('./sandbox-netlock').lockNetwork();
 
 const write = process.stdout.write.bind(process.stdout);
 const LIMITS = { out: 20000, files: 6, fileChars: 2000000 };
 
-// 拿掉联网和摸内部模块的口子（就算代码从 vm 里钻出来，也只剩一个什么都碰不到的 process）
-for (const k of ['fetch', 'WebSocket', 'EventSource', 'XMLHttpRequest', 'navigator']) {
-  try { delete globalThis[k]; } catch { /* 删不掉就算了 */ }
-}
+// 拿掉摸内部模块的口子（就算代码从 vm 里钻出来，也只剩一个什么都碰不到的 process）
+try { delete globalThis.navigator; } catch { /* 删不掉就算了 */ }
 for (const k of ['getBuiltinModule', 'binding', '_linkedBinding', 'dlopen', 'mainModule', 'kill', 'chdir', 'send', 'debugPort', '_debugProcess', 'openStdin', 'setuid', 'setgid']) {
   try { Object.defineProperty(process, k, { value: undefined, configurable: false, writable: false }); } catch { /* 有的是只读的 */ }
 }

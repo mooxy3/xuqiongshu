@@ -5,7 +5,7 @@
 // 学来的东西也是神经元，各是一种
 const KINDS = { lesson: '心得', belief: '信念', gap: '空缺', self: '自我' };
 
-// 新奇感：一下子来了很多和什么都不像的新东西，会短暂升高，慢慢回落。她不会变老
+// 新奇感：一下子来了很多和什么都不像的新东西，会短暂升高，慢慢回落。它不会变老
 const PLASTICITY = {
   noveltyPerSprout: 0.05, noveltyHalfLifeHours: 12, noveltyMax: 0.5,
 };

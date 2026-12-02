@@ -206,7 +206,7 @@ function createLocalSight({ runtimeRoot, modelRoot, caption = true, threads = Ma
   return { see, read, readText, readBoxes, describeScene, unload };
 }
 
-/** 把看到的写成一段话给她。 */
+/** 把看到的写成一段话给它。 */
 function sightText({ scene, text }) {
   const parts = [];
   if (scene) parts.push(`画面（服务器上的小模型看的，英文，只是大概）：${scene}`);
@@ -214,7 +214,7 @@ function sightText({ scene, text }) {
   return parts.join('\n') || '没看出什么：画面说不上来，也没有认出字';
 }
 
-/** 她这边：把图片发给共用的看图服务。 */
+/** 它这边：把图片发给共用的看图服务。 */
 function sightClient(socketPath, { timeoutMs = 180e3 } = {}) {
   const http = require('http');
   return (buffer, { signal } = {}) => new Promise((resolve, reject) => {
@@ -235,7 +235,7 @@ function sightClient(socketPath, { timeoutMs = 180e3 } = {}) {
   });
 }
 
-/** 她这边：把屏幕截图发给看图服务，只读字、带位置。返回 { width, height, boxes: [{ text, x, y, w, h }] }。 */
+/** 它这边：把屏幕截图发给看图服务，只读字、带位置。返回 { width, height, boxes: [{ text, x, y, w, h }] }。 */
 function sightReader(socketPath, { timeoutMs = 120e3 } = {}) {
   const http = require('http');
   return (buffer, { signal } = {}) => new Promise((resolve, reject) => {

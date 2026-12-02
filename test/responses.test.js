@@ -28,17 +28,17 @@ test('Responses 接口：发到 /responses，工具调用来回翻得对', async
     const cfg = { format: 'responses', baseUrl: base, apiKey: 'k', model: 'm' };
     const tools = [{ name: 'recall', description: '回想', parameters: { type: 'object', properties: { query: { type: 'string' } } } }];
     const messages = [{ role: 'user', content: '还记得那只猫吗' }];
-    const first = await complete({ cfg, system: '你是她', messages, tools });
+    const first = await complete({ cfg, system: '你是它', messages, tools });
     assert.deepStrictEqual(first.calls, [{ id: 'call_1', name: 'recall', args: { query: '猫' } }]);
     assert.strictEqual(seen[0].url, '/v1/responses');
     assert.strictEqual(seen[0].auth, 'Bearer k');
-    assert.strictEqual(seen[0].body.instructions, '你是她');
+    assert.strictEqual(seen[0].body.instructions, '你是它');
     assert.strictEqual(seen[0].body.store, false);
     assert.deepStrictEqual(seen[0].body.tools[0], { type: 'function', name: 'recall', description: '回想', parameters: tools[0].parameters });
     assert.deepStrictEqual(seen[0].body.input, [{ role: 'user', content: '还记得那只猫吗' }]);
 
     messages.push(first.assistant, ...toolResults(cfg, [{ id: 'call_1', content: '{"memories":[]}' }]));
-    const second = await complete({ cfg, system: '你是她', messages, tools });
+    const second = await complete({ cfg, system: '你是它', messages, tools });
     assert.strictEqual(second.text, '想起来了，是那只猫。');
     assert.deepStrictEqual(seen[1].body.input.slice(1), [
       { type: 'function_call', call_id: 'call_1', name: 'recall', arguments: '{"query":"猫"}' },

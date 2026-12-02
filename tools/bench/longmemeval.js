@@ -1,5 +1,5 @@
-// 让她考 LongMemEval（长期对话记忆）：每道题一个新的她，按题目里的日期“过日子”——
-// 一次次聊天按原样记进经历（对话是现成的，不让她现场重说），每次聊完回想一下，念头攒下就整理（永不疲劳），
+// 让它考 LongMemEval（长期对话记忆）：每道题一个新的它，按题目里的日期“过日子”——
+// 一次次聊天按原样记进经历（对话是现成的，不让它现场重说），每次聊完回想一下，念头攒下就整理（永不疲劳），
 // 每过一天做一次深整理（重新讲、总结规律、反思）。到了提问的时间，用超频、所有本事都开着来回答。
 // 最后用官方的判分提示，让另一个模型当裁判，按题型出成绩。
 //
@@ -10,7 +10,7 @@
 //   node tools/bench/longmemeval.js baseline --out <目录> [--jobs 10]   对照：同一个模型直接读全部聊天记录作答（不用记忆框架）
 //   grade / report 加 --set baseline 判对照组
 //
-// 模型：环境变量 DEEPSEEK_API_KEY；考试用 deepseek-flash，裁判用 deepseek-v4-pro（不开思考）。不碰她真实的数据。
+// 模型：环境变量 DEEPSEEK_API_KEY；考试用 deepseek-flash，裁判用 deepseek-v4-pro（不开思考）。不碰它真实的数据。
 'use strict';
 
 const fs = require('fs');
@@ -183,14 +183,14 @@ async function one(id) {
   show({ phase: '答题' });
   let answer = '';
   let error = null;
-  // 查错用：答题这一轮她读到了哪些神经元（自动浮上来的 + 回想找到的）
+  // 查错用：答题这一轮它读到了哪些神经元（自动浮上来的 + 回想找到的）
   const readNow = new Set();
   const addRead = memory.readThisTurn.add.bind(memory.readThisTurn);
   memory.readThisTurn.add = (x) => { readNow.add(x); return addRead(x); };
   try {
     answer = await agent.runTurn({ memory, cfg, message: q.question, history: [], emit, save() {}, signal, gear: 3 });
   } catch (err) { error = err.message; }
-  log(`她答：${answer || `（出错：${error}）`}`);
+  log(`它答：${answer || `（出错：${error}）`}`);
   log(`标准答案：${q.answer}`);
   show({ phase: '考完', answer: String(answer || error || '').slice(0, 200) });
   const result = {
@@ -293,7 +293,7 @@ function report() {
     '',
     '## 答错的',
     '',
-    ...graded.filter((a) => !a.label).map((a) => `- **${a.question_id}**（${a.type}）问：${a.question}\n  - 标准答案：${a.answer}\n  - 她答：${(a.hypothesis || a.error || '').replace(/\s+/g, ' ').slice(0, 300)}`),
+    ...graded.filter((a) => !a.label).map((a) => `- **${a.question_id}**（${a.type}）问：${a.question}\n  - 标准答案：${a.answer}\n  - 它答：${(a.hypothesis || a.error || '').replace(/\s+/g, ' ').slice(0, 300)}`),
   ];
   fs.writeFileSync(path.join(SET ? path.join(OUT, SET) : OUT, 'report.md'), lines.join('\n'));
   console.log(lines.slice(0, 20).join('\n'));
@@ -352,7 +352,7 @@ function watch() {
       '',
       ...live.sort((a, b) => a.id.localeCompare(b.id)).map((s) => {
         const bar = s.sessions ? `${'█'.repeat(Math.round((s.session / s.sessions) * 20)).padEnd(20, '·')} ${s.session}/${s.sessions}` : '';
-        return `${s.id.padEnd(14)} ${s.phase.padEnd(5)} ${bar}  她那边 ${s.sim}  ${s.calls} 次 $${(s.cost || 0).toFixed(3)}\n               问：${String(s.question).slice(0, 70)}`;
+        return `${s.id.padEnd(14)} ${s.phase.padEnd(5)} ${bar}  它那边 ${s.sim}  ${s.calls} 次 $${(s.cost || 0).toFixed(3)}\n               问：${String(s.question).slice(0, 70)}`;
       }),
       '',
       '最近考完的：',

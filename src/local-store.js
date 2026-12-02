@@ -1,6 +1,6 @@
 'use strict';
 // 本机版的存储：一个 SQLite 文件（Node 自带的 node:sqlite），按“集合 + 编号 → 一份 JSON”存。
-// 只做她用到的几样：存、取、删、按前缀列出。几个她（几个进程）同时打开同一个文件也没问题（WAL）。
+// 只做它用到的几样：存、取、删、按前缀列出。几个它（几个进程）同时打开同一个文件也没问题（WAL）。
 // 接口和服务器上用的数据库客户端一样（get / put / del / list / ensureCollection），上层代码不用分两套。
 
 const fs = require('node:fs');

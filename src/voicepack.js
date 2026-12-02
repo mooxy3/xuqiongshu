@@ -1,4 +1,4 @@
-// 本地声音：她自己从 sherpa-onnx 官方的声音模型列表里挑、自己下载，用本地引擎念出来。
+// 本地声音：它自己从 sherpa-onnx 官方的声音模型列表里挑、自己下载，用本地引擎念出来。
 // 只下声音模型（数据），只从官方发布页下；引擎是用户同意后装好的，不会去下载或运行别的程序。
 'use strict';
 
@@ -178,7 +178,7 @@ function createVoicepack({ root, engine, python = process.env.GM_PYTHON || (proc
   }
   function folderOf(name) {
     const base = String(name).replace(/^local:/, '');
-    if (!/^[\w.-]+$/.test(base) || base.startsWith('_')) throw new Error('没有这个声音');
+    if (!/^[\w.-]+$/.test(base) || base.startsWith('_') || base.startsWith('.')) throw new Error('没有这个声音'); // 不许 . 和 ..（跑到上一层目录）
     const folder = path.join(dir, base);
     if (!fs.existsSync(folder)) throw new Error('没有这个声音');
     return folder;

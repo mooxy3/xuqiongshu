@@ -1,4 +1,4 @@
-// 舞台、注意力、预料自己。三条规则，只定怎么运作，不定她该注意什么、该怎么看自己。
+// 舞台、注意力、预料自己。三条规则，只定怎么运作，不定它该注意什么、该怎么看自己。
 //
 // 一、舞台（全局工作空间，Baars / Dehaene）：每一刻只有一件事占着“此刻”。
 //    候选：刚听到的话、冒出来的记忆、最强的感受、身体（困）、没整理的念头、最想要的、答应的事、总忍不住想的那件。
@@ -6,10 +6,10 @@
 //    越清醒惯性越足，累了容易走神；激动时（去甲肾上腺素高）注意力变窄，更难被拉走。
 //    占着舞台的那件会“广播”出去：它连着的记忆被用了一次（变活跃、记进当下情境和先后），
 //    此刻的情绪染上它，专注着想事也耗神。睡着时舞台是空的。
-// 二、注意图式（Graziano）：她能看到一份关于自己注意力的简单记录：此刻在注意什么、多久了、刚才从哪件被什么拉走。
-//    她也能自己把注意力放到一件事上（attend），那是从里往外的拉力，越累越拉不住。
-// 三、预料自己（预测加工 / 高阶理论）：她可以对自己下一个判断（foresee）：过几小时会不会困、某种感受还在不在、
-//    还想不想要某样东西、会不会去做某件事。到时候按她实际的状态核对，对了错了都如实进经历；
+// 二、注意图式（Graziano）：它能看到一份关于自己注意力的简单记录：此刻在注意什么、多久了、刚才从哪件被什么拉走。
+//    它也能自己把注意力放到一件事上（attend），那是从里往外的拉力，越累越拉不住。
+// 三、预料自己（预测加工 / 高阶理论）：它可以对自己下一个判断（foresee）：过几小时会不会困、某种感受还在不在、
+//    还想不想要某样东西、会不会去做某件事。到时候按它实际的状态核对，对了错了都如实进经历；
 //    错了是意外，越有把握越吃惊。核对的结果也进睡前认识自己的材料里。
 'use strict';
 
@@ -160,7 +160,7 @@ function install(Memory, { tokenize, similarity, agoText, chemEffect, EMOTIONS }
     }
   };
 
-  /** 她自己把注意力放到一件事上。text 可以是记忆的 id，也可以是一句话。 */
+  /** 它自己把注意力放到一件事上。text 可以是记忆的 id，也可以是一句话。 */
   P.attend = function attend(text) {
     const st = this._stageState();
     const clean = String(text || '').trim();
@@ -197,7 +197,7 @@ function install(Memory, { tokenize, similarity, agoText, chemEffect, EMOTIONS }
     return r;
   };
 
-  /** 她看得到的注意力：此刻在注意什么、多久了、刚才从哪件被什么拉走。 */
+  /** 它看得到的注意力：此刻在注意什么、多久了、刚才从哪件被什么拉走。 */
   P.attentionPrompt = function attentionPrompt() {
     const st = this._stageState();
     const now = this.clock();
@@ -214,7 +214,7 @@ function install(Memory, { tokenize, similarity, agoText, chemEffect, EMOTIONS }
 
   // ---------- 预料自己 ----------
 
-  /** 她对自己下一个判断。kind：tired / feel / want / do；hours 后核对；sure 是把握（0~1）。 */
+  /** 它对自己下一个判断。kind：tired / feel / want / do；hours 后核对；sure 是把握（0~1）。 */
   P.foresee = function foresee({ kind, text = '', emotion = null, hours = 1, sure = 0.5, yes = true } = {}) {
     const st = this._stageState();
     if (!FORESEE.kinds[kind]) throw new Error(`预料的种类只能是：${Object.keys(FORESEE.kinds).join('、')}`);

@@ -50,7 +50,7 @@ test('画图：没设置、回的不是图、报错时说清楚，不带密钥',
   assert.strictEqual(endpoint({ baseUrl: 'https://a.example/v1/images/generations/' }), 'https://a.example/v1/images/generations');
 });
 
-test('画图：设置里填了画图 API 她才有「用 AI 画图」', () => {
+test('画图：设置里填了画图 API 它才有「用 AI 画图」', () => {
   let ready = false;
   skills.setup({ probe: { paint: () => ready } });
   assert.ok(!skills.list().some((s) => s.id === 'paint'));

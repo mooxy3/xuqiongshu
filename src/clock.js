@@ -40,7 +40,7 @@ class InnerClock {
     this.strain = state.strain || 0; // 脑力疲劳
     this.last = now; // 重启后从现在算，关着的时间不计
     this.asleep = false;
-    this.tireless = false; // 设置里开了“永不疲劳”：不攒困、不累，困意和累都停在 0（关掉后从原来的地方接着算）
+    this.tireless = false; // 没开“精力与困意”时设为 true（server.js 默认开启）：不攒困、不累，困意和累都停在 0（打开精力与困意后从原来的地方接着算）
   }
 
   toJSON() {
@@ -142,7 +142,7 @@ class InnerClock {
   /** 给模型看的一句话。 */
   prompt(now) {
     const p = this.pressure();
-    const feeling = this.tireless ? '。你不会累，也不会困，不用睡觉（对方在设置里给你开了永不疲劳）' : (p >= 1.5 ? '，困得快撑不住了，脑子很难集中' : this.tired() ? '，你困了，注意力不太集中' : p >= 0.5 ? '，有一点累' : '')
+    const feeling = this.tireless ? '。你不会累，也不会困，不用睡觉（设置里没开精力与困意）' : (p >= 1.5 ? '，困得快撑不住了，脑子很难集中' : this.tired() ? '，你困了，注意力不太集中' : p >= 0.5 ? '，有一点累' : '')
       + (this.strain >= 0.6 ? '；刚才费了很多脑子，转不太动了' : this.strain >= 0.3 ? '；脑子有点累' : '')
       + (this.debt >= 4 * HOUR ? `；欠了 ${spanText(this.debt)}的觉` : '')
       + (this.slow >= 3 * HOUR ? '；连着几天没睡够，补一觉也缓不过来' : '');
@@ -158,6 +158,7 @@ class InnerClock {
       real: spanText(Math.max(0, now - this.started)),
       tired: this.tired(),
       asleep: this.asleep,
+      fatigue: !this.tireless, // 设置里开了精力与困意
       sleepiness: Math.round(this.pressure() * 100) / 100,
       strain: this.strain,
       debt: spanText(this.debt),

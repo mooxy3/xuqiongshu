@@ -1,12 +1,14 @@
-// 跑代码：她写一段 JavaScript，在一个用完就退出的沙盒进程里跑，拿回打印出来的东西和存的文件。
+// 跑代码：它写一段 JavaScript，在一个用完就退出的沙盒进程里跑，拿回打印出来的东西和存的文件。
 // 沙盒：干净的环境变量；Node 权限模型（只能读沙盒自己那一个文件，不能写文件、开子进程、开线程、加载原生模块）；
-// 联网和 Node 内部模块的口子在沙盒里拿掉；Linux 上能用用户命名空间就再套一层没有网卡的网络；限内存、限时间、限输出。
+// 联网在沙盒进程里整个关掉（sandbox-netlock.js：TCP、UDP、DNS、fetch 都报错，碰不到本机数据库和内网；Node 25 起权限模型本身也不让联网），
+// Node 内部模块的口子拿掉；Linux 上能用用户命名空间就再套一层没有网卡的网络（服务里开了 RestrictNamespaces 时用不了）；限内存、限时间、限输出。
 'use strict';
 
 const path = require('path');
 const { spawn, spawnSync } = require('child_process');
 
 const WORKER = path.join(__dirname, 'sandbox-worker.js');
+const NETLOCK = path.join(__dirname, 'sandbox-netlock.js');
 const LIMITS = { timeoutMs: 15000, heapMb: 192, outBytes: 6 * 1024 * 1024, codeChars: 40000, inputChars: 2000000 };
 const PERMISSION_FLAG = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission'
   : process.allowedNodeEnvironmentFlags.has('--experimental-permission') ? '--experimental-permission' : null;
@@ -30,7 +32,7 @@ function runCode(code, { inputs = {}, timeoutMs = LIMITS.timeoutMs, signal } = {
   const inputSize = Object.values(inputs).reduce((n, t) => n + String(t).length, 0);
   if (inputSize > LIMITS.inputChars) return Promise.reject(new Error('交给代码的文件太大了'));
   if (!PERMISSION_FLAG) return Promise.reject(new Error('这台机器的 Node 太旧，没有权限模型，不能安全地跑代码'));
-  const node = [`--max-old-space-size=${LIMITS.heapMb}`, '--disallow-code-generation-from-strings', PERMISSION_FLAG, `--allow-fs-read=${WORKER}`, WORKER];
+  const node = [`--max-old-space-size=${LIMITS.heapMb}`, '--disallow-code-generation-from-strings', PERMISSION_FLAG, `--allow-fs-read=${WORKER}`, `--allow-fs-read=${NETLOCK}`, WORKER];
   const [cmd, args] = netless() ? ['unshare', ['-rn', process.execPath, ...node]] : [process.execPath, node];
   const env = process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot || 'C:\\Windows' } : {};
   const limit = Math.max(1000, Math.min(LIMITS.timeoutMs, Number(timeoutMs) || LIMITS.timeoutMs));

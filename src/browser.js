@@ -323,7 +323,12 @@ function createBrowser({ browser = findBrowser(), lookup } = {}) {
       const { frameTree } = await send('Page.getFrameTree');
       await send('Page.setDocumentContent', { frameId: frameTree.frame.id, html: String(html) });
       await evaluate('document.fonts ? document.fonts.ready.then(() => true) : true');
-      const r = await send('Page.printToPDF', { printBackground: true, preferCSSPageSize: true });
+      // 页脚印页码（“3 / 12”），页眉留空
+      const r = await send('Page.printToPDF', {
+        printBackground: true, preferCSSPageSize: true, displayHeaderFooter: true,
+        headerTemplate: '<span></span>',
+        footerTemplate: '<div style="width:100%;text-align:center;font-size:8px;color:#9ca3af;font-family:sans-serif"><span class="pageNumber"></span> / <span class="totalPages"></span></div>',
+      });
       await send('Page.navigate', { url: 'about:blank' });
       return Buffer.from(r.data, 'base64');
     };

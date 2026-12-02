@@ -1,10 +1,18 @@
 // 语音输入：按一下“语音”开始听，说的话一边说一边变成字填进输入框；再按一下、或停顿一会儿就停。
-// 用的是浏览器自带的语音识别（Chrome / Edge / Safari 有，Firefox 没有）；浏览器没有时这个按钮不出现。
-// 注意：Chrome、Edge 的语音识别是把声音交给浏览器厂商的服务器转成字的，这一点由浏览器决定，不经过我们的服务器。
-export function setupMic({ button, input, fit = () => {}, note = () => {} }) {
+// 服务器装了听写（SenseVoice）就交给服务器，说完一句填一句（listen.js）；没有时用浏览器自带的语音识别
+// （Chrome / Edge / Safari 有，Firefox 没有；Chrome、Edge 会把声音交给浏览器厂商的服务器转成字）。两样都没有时这个按钮不出现。
+import { createListener, hearUp } from './listen.js';
+
+const SERVER_IDLE_MS = 2500; // 服务器听写：说完一句后这么久没再开口就停
+const SERVER_FIRST_MS = 8000; // 一直没开口就停
+
+export function setupMic({ button, input, fit = () => {}, note = () => {}, server = () => false }) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!button || !SR) return;
-  button.hidden = false;
+  if (!button) return null;
+  const canServer = () => server() && hearUp() && !!(navigator.mediaDevices && window.AudioContext);
+  // 按钮在不在只看服务器装没装听写；暂时停了的那几分钟按钮照样在，按下去再说
+  const refresh = () => { button.hidden = !(SR || (server() && !!(navigator.mediaDevices && window.AudioContext))); };
+  refresh();
   let rec = null;
   let base = ''; // 开始说之前输入框里已有的字
   let finalText = '';
@@ -17,7 +25,55 @@ export function setupMic({ button, input, fit = () => {}, note = () => {} }) {
     document.getElementById('inputBox')?.classList.toggle('listening', listening);
   }
   function stop() { if (rec) try { rec.stop(); } catch { /* 已经停了 */ } }
+  function cancel() {
+    if (!rec) return;
+    const r = rec;
+    rec = null;
+    r.onend = r.onresult = r.onerror = null;
+    try { r.abort(); } catch { /* 已经停了 */ }
+    show(false);
+  }
+  function startServer() {
+    base = input.value;
+    finalText = '';
+    let idle = null;
+    const later = (ms) => { clearTimeout(idle); idle = setTimeout(stop, ms); };
+    const l = createListener({
+      endMs: 900,
+      onStart: () => clearTimeout(idle),
+      onEnd: () => clearTimeout(idle),
+      onText: (text) => {
+        if (rec !== l) return;
+        if (text) { finalText += text; input.value = base + finalText; fit(); }
+        if (rec === l && !l.talking) later(SERVER_IDLE_MS);
+      },
+      onError: (code, msg) => {
+        if (code === 'down') { note(SR ? '服务器听写暂时停了，再按一下“语音”用浏览器自带的识别' : `听写停了：${msg || '服务器没回'}`); stop(); return; }
+        note(code === 'network' ? `听写出错：${msg || '服务器没回'}` : code === 'audio-capture' ? '找不到麦克风' : '没有麦克风权限：在浏览器地址栏左边允许这个网站用麦克风');
+        if (code === 'network' && !l.talking) later(SERVER_IDLE_MS);
+      },
+      onIdle: () => {
+        clearTimeout(idle);
+        if (rec !== l) return;
+        rec = null;
+        show(false);
+        input.focus();
+      },
+    });
+    rec = l;
+    show(true);
+    later(SERVER_FIRST_MS);
+    l.start().then((ok) => {
+      if (ok) return;
+      clearTimeout(idle);
+      if (rec !== l) return;
+      rec = null;
+      show(false);
+    });
+  }
   function start() {
+    if (canServer()) { startServer(); return; }
+    if (!SR) { note('服务器听写暂时停了，过几分钟再试'); return; }
     rec = new SR();
     rec.lang = document.documentElement.lang || 'zh-CN';
     rec.interimResults = true;
@@ -47,6 +103,7 @@ export function setupMic({ button, input, fit = () => {}, note = () => {} }) {
     try { rec.start(); show(true); } catch { rec = null; show(false); }
   }
   button.addEventListener('click', () => (rec ? stop() : start()));
-  // 发出去的时候还在听，就停下
-  input.form?.addEventListener('submit', stop);
+  // 发出去的时候放弃还没回来的听写，避免把旧句子填回已经清空的输入框。
+  input.form?.addEventListener('submit', cancel);
+  return { refresh, cancel };
 }

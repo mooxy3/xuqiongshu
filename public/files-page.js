@@ -1,4 +1,4 @@
-// 「资料」页：她交给你的文件、你放进资料库的文件、她定好的事。还有聊天里的文件卡片
+// 「资料」页：它交给你的文件、你放进资料库的文件、它定好的事。还有聊天里的文件卡片
 const el = (tag, text, cls) => {
   const e = document.createElement(tag);
   if (text != null) e.textContent = text;
@@ -11,7 +11,7 @@ const extOf = (name) => (String(name).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowe
 const pad = (n) => String(n).padStart(2, '0');
 const when = (at) => { const d = new Date(at); return `${d.getMonth() + 1}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 
-/** 她交来的一个文件：点了就下载 */
+/** 它交来的一个文件：点了就下载 */
 export function madeCard(f) {
   const ext = extOf(f.name);
   const a = el('a', undefined, `made-card ext-${ext}`);
@@ -40,7 +40,7 @@ export function createFilesPage({ api, $, upload, onError }) {
   const empty = (text) => el('p', text, 'hint files-empty');
 
   function madeList(files) {
-    if (!files.length) return empty('她还没交过文件。按「工作」让她整理资料、写文档，或者直接让她“做成 Word / 表格 / PPT”。');
+    if (!files.length) return empty('它还没交过文件。按「工作」让它整理资料、写文档，或者直接让它“做成 Word / 表格 / PPT”。');
     const list = el('div', undefined, 'files-made');
     for (const f of files) {
       const row = el('div', undefined, 'files-row');
@@ -76,7 +76,7 @@ export function createFilesPage({ api, $, upload, onError }) {
     };
     bar.append(add, input, el('span', 'txt、md、pdf、docx、csv、json、xlsx，每个最多 8MB', 'hint'));
     wrap.append(bar);
-    if (!files.length) { wrap.append(empty('资料库是空的。你在聊天里发过的文件、在这里放进来的文件，她以后都能翻出来用。')); return wrap; }
+    if (!files.length) { wrap.append(empty('资料库是空的。你在聊天里发过的文件、在这里放进来的文件，它以后都能翻出来用。')); return wrap; }
     const list = el('ul', undefined, 'files-lib');
     for (const f of files) {
       const li = el('li');
@@ -86,7 +86,7 @@ export function createFilesPage({ api, $, upload, onError }) {
       const del = el('button', '删掉', 'qbtn files-del');
       del.type = 'button';
       del.onclick = async () => {
-        if (!confirm(`从资料库里删掉《${f.name}》？她以后就读不到它了（聊天记录里的名字还在）。`)) return;
+        if (!confirm(`从资料库里删掉《${f.name}》？它以后就读不到它了（聊天记录里的名字还在）。`)) return;
         try { await api('/api/library/delete', { id: f.id }); load(); } catch (err) { onError(err.message); }
       };
       li.append(info, del);
@@ -97,7 +97,7 @@ export function createFilesPage({ api, $, upload, onError }) {
   }
 
   function scheduleList(items) {
-    if (!items.length) return empty('还没有定好的事。跟她说“明早八点提醒我……”“每天晚上九点帮我看看……”，她会自己定下来。');
+    if (!items.length) return empty('还没有定好的事。跟它说“明早八点提醒我……”“每天晚上九点帮我看看……”，它会自己定下来。');
     const list = el('ul', undefined, 'files-sched');
     for (const x of items) {
       const li = el('li');
@@ -121,9 +121,9 @@ export function createFilesPage({ api, $, upload, onError }) {
     try {
       const [made, lib, sched] = await Promise.all([api('/api/made'), api('/api/library'), api('/api/schedule')]);
       $('filesBody').replaceChildren(
-        box(`她交给你的文件 · ${made.files.length}`, '工作时、或你让她做成文件时交来的。点一下下载', madeList(made.files)),
-        box(`定好的事 · ${sched.items.length}`, '时间按你这边的钟。到点了她会被叫起来去做，做完主动告诉你', scheduleList(sched.items)),
-        box(`资料库 · ${lib.files.length}`, '你发给她的所有文件。她回答问题、写东西时会自己来这里翻', libraryList(lib.files)),
+        box(`它交给你的文件 · ${made.files.length}`, '工作时、或你让它做成文件时交来的。点一下下载', madeList(made.files)),
+        box(`定好的事 · ${sched.items.length}`, '时间按你这边的钟。到点了它会被叫起来去做，做完主动告诉你', scheduleList(sched.items)),
+        box(`资料库 · ${lib.files.length}`, '你发给它的所有文件。它回答问题、写东西时会自己来这里翻', libraryList(lib.files)),
       );
     } catch (err) {
       $('filesBody').replaceChildren(empty(`读不出来：${err.message}`));

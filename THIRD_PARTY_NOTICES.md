@@ -19,5 +19,5 @@
 | PP-OCRv4 检测 / 识别（ONNX 版） | Hugging Face `SWHL/RapidOCR` | Apache-2.0 |
 | sherpa-onnx 念字程序（官方发布版，Windows 上加了 UTF-8 manifest） | GitHub `k2-fsa/sherpa-onnx` 发布页（`tools/sherpa-onnx`） | Apache-2.0 |
 | resedit（改 Windows 程序的 manifest） | npm（`tools/voice`） | MIT |
-| sherpa-onnx 声音模型 | 她在设置里挑了以后从官方 `tts-models` 发布页下载 | 各模型自己的许可 |
+| sherpa-onnx 声音模型 | 它在设置里挑了以后从官方 `tts-models` 发布页下载 | 各模型自己的许可 |
 | edge-tts | Python 包，用户自己的 Python 里安装 | LGPL-3.0 |

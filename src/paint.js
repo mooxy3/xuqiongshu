@@ -1,4 +1,4 @@
-// 画图模型：按她写的描述生成一张图。OpenAI 兼容的 /images/generations（OpenAI、硅基流动、智谱等都是这个格式）。
+// 画图模型：按它写的描述生成一张图。OpenAI 兼容的 /images/generations（OpenAI、硅基流动、智谱等都是这个格式）。
 // 只用 Node 自带的 fetch。回来的是 base64 就直接用；是网址就去取。
 'use strict';
 

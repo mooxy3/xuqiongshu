@@ -12,7 +12,7 @@ const PRESETS = [
   ['OpenRouter', 'openai', 'https://openrouter.ai/api/v1'],
   ['Ollama（本地）', 'openai', 'http://localhost:11434/v1'],
 ];
-// 先放着的几个常见模型：一打开设置就会去问服务商要真正的列表（下面 autoFetchModels），问不到才用这几个
+// 先提供常见模型。需要服务商的完整列表时，点「获取列表」。
 const KNOWN_MODELS = {
   // DeepSeek 2026-07-24 起停用了 deepseek-chat / deepseek-reasoner；现在是 Flash（日常）和 V4 Pro（更强）
   'https://api.deepseek.com/v1': ['deepseek-flash', 'deepseek-v4-pro'],
@@ -57,24 +57,6 @@ function setModelOptions(models, current) {
   $('modelSelect').onchange();
 }
 
-// 模型列表：直接问服务商（GET /models），服务商改名、上新、下架，这里跟着变。
-// 有密钥（填了，或者存过且地址没改）、或者是本机的服务（Ollama）才去问；问不到就留着常见的几个，点「获取列表」能看到原因
-let fetchSeq = 0;
-const isLocalUrl = (url) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(url);
-async function autoFetchModels() {
-  const url = $('baseUrl').value.trim();
-  if (!url || !request) return;
-  if (!$('apiKey').value.trim() && !savedKeyUsable() && !isLocalUrl(url)) return;
-  const seq = ++fetchSeq;
-  try {
-    const { models } = await request('/api/models', formBody());
-    if (seq !== fetchSeq || $('baseUrl').value.trim() !== url || !models.length) return; // 这期间又换了服务商
-    const current = $('model').value.trim();
-    setModelOptions(models, current);
-    if (current && !models.includes(current)) status(`服务商现在的模型列表里没有「${current}」了，请在下拉框里换一个（比如 ${models[0]}）`, true);
-  } catch { /* 问不到就用常见的几个 */ }
-}
-
 function syncUrlField() {
   $('baseUrlField').hidden = Number($('preset').value) !== CUSTOM;
 }
@@ -114,6 +96,19 @@ function fillForm() {
   $('apiKey').value = '';
   $('deepModel').value = own ? config.deepModel || '' : '';
 
+  fillVision();
+  fillPaint();
+  fillSearch();
+
+  const match = PRESETS.findIndex((preset) => preset[2] && preset[2] === $('baseUrl').value);
+  $('preset').value = match >= 0 ? match : CUSTOM;
+  syncUrlField();
+  showKeyState();
+  showSource();
+  status('');
+}
+
+function fillVision() {
   const vision = config.vision || {};
   $('visionFormat').value = vision.format || 'openai';
   $('visionUrl').value = vision.baseUrl || '';
@@ -123,16 +118,7 @@ function fillForm() {
     ? (vision.keyHint ? `已保存 ${vision.keyHint}，留空则不变` : '已保存，留空则不变')
     : '没有密钥时可留空';
   $('visionBox').open = !!vision.baseUrl;
-  fillPaint();
-  fillSearch();
-  autoFetchModels();
-
-  const match = PRESETS.findIndex((preset) => preset[2] && preset[2] === $('baseUrl').value);
-  $('preset').value = match >= 0 ? match : CUSTOM;
-  syncUrlField();
-  showKeyState();
-  showSource();
-  status('');
+  $('visionStatus').textContent = vision.baseUrl ? '已设置' : '未设置，使用对话模型';
 }
 
 // ---------- 搜索 API（Tavily）：单独保存 ----------
@@ -180,7 +166,7 @@ async function saveSearch(clear = false) {
   try {
     publish(await request('/api/config/search', clear ? { clear: true } : { tavily: key }));
     fillSearch();
-    $('searchStatus').textContent = clear ? '已清除，她只用免费的几家搜索' : '测试通过，已保存。她上网搜索时会用上 Tavily';
+    $('searchStatus').textContent = clear ? '已清除，它只用免费的几家搜索' : '测试通过，已保存。它上网搜索时会用上 Tavily';
   } catch (error) {
     $('searchStatus').textContent = error.message;
   }
@@ -220,7 +206,7 @@ async function savePaint() {
       test: !!url,
     }));
     fillPaint();
-    $('paintStatus').textContent = url ? '试画成功，已保存。她现在可以用 AI 画图了' : '已清除，她不再用 AI 画图';
+    $('paintStatus').textContent = url ? '试画成功，已保存。它现在可以用 AI 画图了' : '已清除，它不再用 AI 画图';
   } catch (error) {
     $('paintStatus').textContent = error.message;
   }
@@ -243,19 +229,29 @@ const formBody = () => ({
 // 先用表单里的这套试一句，通了服务器才保存
 async function saveSettings() {
   publish(await request('/api/config', { ...formBody(), test: true }));
-  // 只有填了或原来有才存，避免凭空多出一套空设置
-  if ($('visionUrl').value.trim() || (config.vision && config.vision.baseUrl)) {
-    publish(await request('/api/config/vision', {
-      format: $('visionFormat').value,
-      baseUrl: $('visionUrl').value,
-      apiKey: $('visionKey').value,
-      model: $('visionModel').value,
-    }));
-  }
   $('apiKey').value = '';
-  $('visionKey').value = '';
   showKeyState();
   showSource();
+}
+
+async function saveVision(event) {
+  event.preventDefault();
+  $('visionSave').disabled = true;
+  try {
+    publish(await request('/api/config/vision', {
+      format: $('visionFormat').value,
+      baseUrl: $('visionUrl').value.trim(),
+      apiKey: $('visionKey').value.trim(),
+      model: $('visionModel').value.trim(),
+    }));
+    fillVision();
+    $('visionBox').open = true;
+    $('visionStatus').textContent = '已保存';
+  } catch (error) {
+    $('visionStatus').textContent = error.message;
+  } finally {
+    $('visionSave').disabled = false;
+  }
 }
 
 export async function openApiTab() {
@@ -286,7 +282,6 @@ export function initApiSettings({ api, onConfig = () => {} }) {
     syncUrlField();
     showKeyState();
     status('');
-    autoFetchModels();
   };
   $('modelSelect').onchange = () => {
     const manual = $('modelSelect').value === MANUAL;
@@ -305,8 +300,6 @@ export function initApiSettings({ api, onConfig = () => {} }) {
     $('preset').onchange();
   };
   $('baseUrl').oninput = showKeyState;
-  $('baseUrl').onchange = autoFetchModels; // 填完地址、填完密钥：去问一次有哪些模型
-  $('apiKey').onchange = autoFetchModels;
   PAINT_PRESETS.forEach(([name], index) => $('paintPreset').add(new Option(name, index)));
   $('paintPreset').onchange = () => {
     const [, url, model] = PAINT_PRESETS[$('paintPreset').value];
@@ -315,13 +308,10 @@ export function initApiSettings({ api, onConfig = () => {} }) {
     $('paintModel').value = model;
     $('paintKey').value = '';
   };
-  $('paintSave').onclick = savePaint;
-  $('searchSave').onclick = () => saveSearch(false);
+  $('paintForm').onsubmit = (event) => { event.preventDefault(); savePaint(); };
+  $('searchForm').onsubmit = (event) => { event.preventDefault(); saveSearch(); };
+  $('visionForm').onsubmit = saveVision;
   $('searchClear').onclick = () => saveSearch(true);
-  $('settingsForm').onsubmit = (event) => {
-    event.preventDefault();
-    $('saveTest').click();
-  };
 
   const tabs = [...document.querySelectorAll('.prefs-nav [role="tab"]')];
   for (const tab of tabs) {
@@ -356,7 +346,8 @@ export function initApiSettings({ api, onConfig = () => {} }) {
       $('ownApi').checked = !!config.own;
     }
   };
-  $('saveTest').onclick = async () => {
+  $('settingsForm').onsubmit = async (event) => {
+    event.preventDefault();
     if (!$('baseUrl').value.trim() || !$('model').value.trim()) {
       status('请填写接口地址和模型', true);
       return;
@@ -370,15 +361,19 @@ export function initApiSettings({ api, onConfig = () => {} }) {
     finally { $('saveTest').disabled = false; }
   };
   $('fetchModels').onclick = async () => {
-    if (!$('baseUrl').value.trim()) {
+    const body = formBody();
+    if (!body.baseUrl) {
       status('请先填写接口地址', true);
       return;
     }
     status('正在获取…');
+    $('fetchModels').disabled = true;
     try {
-      const { models } = await request('/api/models', formBody());
+      const { models } = await request('/api/models', body);
+      if ($('baseUrl').value.trim() !== body.baseUrl || $('format').value !== body.format) return;
       setModelOptions(models, $('model').value.trim());
       status(`找到 ${models.length} 个模型，请在下拉框中选择`);
     } catch (error) { status(error.message, true); }
+    finally { $('fetchModels').disabled = false; }
   };
 }

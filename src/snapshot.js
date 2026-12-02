@@ -17,12 +17,18 @@ const BROWSERS = [
   'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
   'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
   'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/microsoft-edge',
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium', '/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+  '/Applications/Chromium.app/Contents/MacOS/Chromium',
 ];
 
 function findBrowser() {
-  return BROWSERS.find((p) => fs.existsSync(p)) || null;
+  // 装在别处的可以用环境变量指过来；Windows 上只给自己装的 Chrome 在用户目录下
+  const extra = [process.env.GM_BROWSER, process.env.CHROME_PATH,
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Microsoft', 'Edge', 'Application', 'msedge.exe')].filter(Boolean);
+  return [...extra, ...BROWSERS].find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
 }
 
 /** 解析出一个公网地址；有任何一个是本机或内网就拒绝。连的就是检查过的这个地址，防止解析结果被偷换。 */

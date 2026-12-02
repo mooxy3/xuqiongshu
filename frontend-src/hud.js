@@ -1,6 +1,6 @@
 // 小读数：右栏表情下面的声音条，顶栏的三个小区块（折线、方块、桑基）。
-// 都只跟着页面上已经有的真实状态动：她在念（声音在放）、她在打字回你、她在想事（正在做的事）、刚亮起的神经元、睡着。
-// 不往服务器写，也不影响她。
+// 都只跟着页面上已经有的真实状态动：它在念（声音在放）、它在打字回你、它在想事（正在做的事）、刚亮起的神经元、睡着。
+// 不往服务器写，也不影响它。
 export function createHud({ wave, line, grid, flow }) {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const st = { voice: false, talking: false, thinking: false, asleep: false };
@@ -31,23 +31,24 @@ export function createHud({ wave, line, grid, flow }) {
     const { g, w, h, dpr } = fit(wave);
     g.clearRect(0, 0, w, h);
     const gap = 2 * dpr, bw = (w - gap * (BARS - 1)) / BARS, mid = h / 2;
-    const col = st.voice ? colors.red : colors.t2;
+    const col = st.voice ? colors.red : colors.t1;
     for (let i = 0; i < BARS; i++) {
       const x = i / (BARS - 1);
-      // 中间高两边低，几个频率叠出说话的样子
+      // 中间高两边低，几个频率叠出说话的样子；参照 FUI 双色精细频谱：强峰走警戒红，其余走冷白
       const env = Math.sin(Math.PI * x) ** 0.6;
       const osc = 0.5 + 0.5 * Math.sin(now / 70 + i * 0.9) * Math.sin(now / 130 + i * 0.37);
       const t = reduce.matches ? 0.5 * env * level : level * env * (0.25 + 0.75 * osc) * syll;
       amp[i] += (t - amp[i]) * Math.min(1, dt * 18);
       const bh = Math.max(dpr, amp[i] * (h - 2 * dpr));
-      g.globalAlpha = level > 0.05 ? 0.35 + 0.65 * Math.min(1, amp[i] * 2) : 0.5;
-      g.fillStyle = level > 0.05 ? col : colors.t3;
+      const peak = level > 0.05 && (amp[i] > 0.52 || (st.voice && i % 5 === 2));
+      g.globalAlpha = level > 0.05 ? 0.4 + 0.6 * Math.min(1, amp[i] * 2) : 0.42;
+      g.fillStyle = level > 0.05 ? (peak ? colors.red : col) : colors.t3;
       g.fillRect(i * (bw + gap), mid - bh / 2, bw, bh);
     }
     g.globalAlpha = 1;
   }
 
-  // ---------- 折线：最近一分钟她有多忙，想事的时候往上走 ----------
+  // ---------- 折线：最近一分钟它有多忙，想事的时候往上走 ----------
   const N = 60;
   const hist = new Float32Array(N);
   let act = 0, lastSample = 0, burst = 0;
@@ -108,7 +109,7 @@ export function createHud({ wave, line, grid, flow }) {
       g.fillRect(c * (cw + gap), r * (ch + gap), cw, ch);
       if (v > 0.03) {
         g.globalAlpha = Math.min(1, v);
-        g.fillStyle = st.thinking && v > 0.35 ? colors.amber : colors.t2;
+        g.fillStyle = (st.thinking ? v > 0.35 : v > 0.55) ? colors.amber : v > 0.32 ? colors.t1 : colors.t2;
         g.fillRect(c * (cw + gap), r * (ch + gap), cw, ch);
       }
     }

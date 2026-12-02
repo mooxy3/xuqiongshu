@@ -1,4 +1,4 @@
-// 对方发来的文件（txt / md / pdf / docx / csv / json / xlsx）：服务器取出文字存进数据库，她像读网页一样一段一段地读。
+// 对方发来的文件（txt / md / pdf / docx / csv / json / xlsx / pptx）：服务器取出文字存进数据库，它像读网页一样一段一段地读。
 // 只存文字，不存原文件。
 'use strict';
 
@@ -8,8 +8,8 @@ const zlib = require('zlib');
 const MAX_BYTES = 8 * 1024 * 1024; // 一个文件最多 8MB
 const MAX_CHARS = 300000; // 取出的文字最多留这么多
 const PART_CHARS = 60000; // 每个数据库文档存这么多字（中文约 180KB，远低于单文档上限）
-const KINDS = { '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.pdf': 'pdf', '.docx': 'docx', '.csv': 'csv', '.tsv': 'csv', '.json': 'json', '.xlsx': 'xlsx' };
-const KIND_LIST = 'txt、md、pdf、docx、csv、json、xlsx';
+const KINDS = { '.txt': 'txt', '.md': 'md', '.markdown': 'md', '.pdf': 'pdf', '.docx': 'docx', '.csv': 'csv', '.tsv': 'csv', '.json': 'json', '.xlsx': 'xlsx', '.pptx': 'pptx' };
+const KIND_LIST = 'txt、md、pdf、docx、csv、json、xlsx、pptx';
 
 /** 文本文件：先按 UTF-8 读，读出乱码再按 GB18030（国内 Windows 记事本常用）读。 */
 function decodeText(buffer) {
@@ -23,15 +23,20 @@ function decodeText(buffer) {
   return text.replace(/^﻿/, '');
 }
 
-/** 从 zip 里取出一个文件（docx 就是 zip）。只认 stored 和 deflate。 */
-function unzipEntry(buffer, wanted) {
+const MAX_ZIP_TOTAL = 64 * 1024 * 1024; // 一次解压累计总字节上限（防 zip 炸弹吃光内存）
+const MAX_ZIP_ENTRIES = 300; // 单次匹配解压最多允许的条目数
+
+/** 从 zip 里取出符合条件的全部条目（docx / xlsx / pptx 都是 zip）。只认 stored 和 deflate。 */
+function unzipMatching(buffer, match, { maxTotal = MAX_ZIP_TOTAL, maxEntries = MAX_ZIP_ENTRIES } = {}) {
   let eocd = -1;
   for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65557); i--) {
     if (buffer.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
-  if (eocd < 0) throw new Error('不是有效的 docx / xlsx 文件');
+  if (eocd < 0) throw new Error('不是有效的 docx / xlsx / pptx 文件');
   const count = buffer.readUInt16LE(eocd + 10);
   let p = buffer.readUInt32LE(eocd + 16);
+  const found = [];
+  let totalBytes = 0;
   for (let n = 0; n < count && p + 46 <= buffer.length; n++) {
     if (buffer.readUInt32LE(p) !== 0x02014b50) break;
     const method = buffer.readUInt16LE(p + 10);
@@ -42,15 +47,32 @@ function unzipEntry(buffer, wanted) {
     const local = buffer.readUInt32LE(p + 42);
     const name = buffer.toString('utf8', p + 46, p + 46 + nameLen);
     p += 46 + nameLen + extraLen + commentLen;
-    if (name !== wanted) continue;
+    if (!match(name)) continue;
+    if (found.length >= maxEntries) throw new Error('文件里的页数/条目太多了，已拒绝');
     if (buffer.readUInt32LE(local) !== 0x04034b50) throw new Error('文件损坏');
     const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
     const data = buffer.subarray(start, start + size);
-    if (method === 0) return data;
-    if (method === 8) return zlib.inflateRawSync(data, { maxOutputLength: 64 * 1024 * 1024 });
-    throw new Error('文件用了不认识的压缩方式');
+    const remain = maxTotal - totalBytes;
+    if (remain <= 0) throw new Error('文件解压后太大了，已拒绝');
+    let content;
+    if (method === 0) {
+      if (data.length > remain) throw new Error('文件解压后太大了，已拒绝');
+      content = data;
+    } else if (method === 8) {
+      try { content = zlib.inflateRawSync(data, { maxOutputLength: remain }); }
+      catch { throw new Error('文件解压后太大了，已拒绝'); }
+    } else throw new Error('文件用了不认识的压缩方式');
+    totalBytes += content.length;
+    found.push({ name, content });
   }
-  throw Object.assign(new Error(wanted.startsWith('xl/') ? 'xlsx 里缺东西' : 'docx 里没有正文'), { missing: wanted });
+  return found;
+}
+
+/** 从 zip 里取出一个文件（docx 就是 zip）。只认 stored 和 deflate。 */
+function unzipEntry(buffer, wanted) {
+  const hit = unzipMatching(buffer, (name) => name === wanted)[0];
+  if (hit) return hit.content;
+  throw Object.assign(new Error(wanted.startsWith('xl/') ? 'xlsx 里缺东西' : wanted.startsWith('ppt/') ? 'pptx 里缺东西' : 'docx 里没有正文'), { missing: wanted });
 }
 
 const XML_ENTITIES = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" };
@@ -116,6 +138,39 @@ function xlsxText(buffer) {
   return out.join('\n\n');
 }
 
+/** PowerPoint：按页码取出每页正文（及对应备注），每页前面一行“# 第 N 页” */
+function pptxText(buffer) {
+  const entries = unzipMatching(buffer, (name) => /^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/i.test(name));
+  const slideEntries = [];
+  const notesByNum = new Map();
+  const extractXmlText = (xml) => unxml(
+    xml
+      .replace(/<a:tab\b[^>]*\/>/g, '\t')
+      .replace(/<a:br\b[^>]*\/>/g, '\n')
+      .replace(/<\/a:p>/g, '\n')
+      .replace(/<[^>]+>/g, ''),
+  ).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  for (const e of entries) {
+    const sm = /^ppt\/slides\/slide(\d+)\.xml$/i.exec(e.name);
+    if (sm) { slideEntries.push({ num: Number(sm[1]), xml: e.content.toString('utf8') }); continue; }
+    const nm = /^ppt\/notesSlides\/notesSlide(\d+)\.xml$/i.exec(e.name);
+    if (nm) notesByNum.set(Number(nm[1]), extractXmlText(e.content.toString('utf8')));
+  }
+  if (!slideEntries.length) throw new Error('不是有效的 pptx 文件');
+  slideEntries.sort((a, b) => a.num - b.num);
+  const out = [];
+  for (const s of slideEntries) {
+    const body = extractXmlText(s.xml);
+    const note = notesByNum.get(s.num) || '';
+    if (!body && !note) continue;
+    const parts = [`# 第 ${s.num} 页`];
+    if (body) parts.push(body);
+    if (note) parts.push(`备注：${note}`);
+    out.push(parts.join('\n'));
+  }
+  return out.join('\n\n');
+}
+
 let pdfjs = null;
 async function pdfText(buffer, pdfRoot) {
   if (!pdfjs) {
@@ -154,13 +209,13 @@ async function extract(buffer, name, { pdfRoot } = {}) {
   const kind = KINDS[path.extname(String(name || '')).toLowerCase()];
   if (!kind) throw new Error(`只能读 ${KIND_LIST} 文件`);
   if (buffer.length > MAX_BYTES) throw new Error('文件太大了，最多 8MB');
-  const raw = kind === 'pdf' ? await pdfText(buffer, pdfRoot) : kind === 'docx' ? docxText(buffer) : kind === 'xlsx' ? xlsxText(buffer) : decodeText(buffer);
+  const raw = kind === 'pdf' ? await pdfText(buffer, pdfRoot) : kind === 'docx' ? docxText(buffer) : kind === 'xlsx' ? xlsxText(buffer) : kind === 'pptx' ? pptxText(buffer) : decodeText(buffer);
   const text = raw.replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   if (!text) throw new Error('文件里没有文字');
   return { kind, text: text.slice(0, MAX_CHARS), cut: text.length > MAX_CHARS, total: text.length };
 }
 
-// 上传的文件不在她自己的进程里解析（她的进程拿着数据库密钥），而是交给一个用完就退出的沙盒进程：
+// 上传的文件不在它自己的进程里解析（它的进程拿着数据库密钥），而是交给一个用完就退出的沙盒进程：
 // 干净的环境变量、Node 权限模型（只读自己的代码和 PDF 组件，不能写文件、开子进程、加载原生模块）、限内存、限时间。
 const SANDBOX = { timeoutMs: 60e3, heapMb: 256, outBytes: 4 * 1024 * 1024 };
 const PERMISSION_FLAG = process.allowedNodeEnvironmentFlags.has('--permission') ? '--permission'
@@ -207,7 +262,7 @@ function extractSandboxed(buffer, name, { pdfRoot } = {}) {
   });
 }
 
-/** 她的文件：元信息 file.<id>，文字分段 filetext.<id>.<n>，都在她的 state 集合里。 */
+/** 它的文件：元信息 file.<id>，文字分段 filetext.<id>.<n>，都在它的 state 集合里。 */
 async function createFiles({ db, collection, pdfRoot }) {
   const metas = new Map();
   for (const row of await db.list(collection, { prefix: 'file.' })) if (row.data && row.data.id) metas.set(row.data.id, row.data);

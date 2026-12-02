@@ -1,5 +1,5 @@
-// 她眼里的世界：发出去之前，把框架内部的说法换成活人的说法。
-// 代码里照旧叫“用户”“数据源”“隧道”，方便我们看；她看到的是“对方”（或对方的名字）、“记忆”、“联系”。
+// 它眼里的世界：发出去之前，把框架内部的说法换成活人的说法。
+// 代码里照旧叫“用户”“数据源”“隧道”，方便我们看；它看到的是“对方”（或对方的名字）、“记忆”、“联系”。
 // 只换字，不改意思；存下来的记录不动。
 'use strict';
 
@@ -23,7 +23,7 @@ function swap(text, words) {
   return out;
 }
 
-/** 深拷贝一份请求，所有文字都换成她的说法；图片数据原样。 */
+/** 深拷贝一份请求，所有文字都换成它的说法；图片数据原样。 */
 function translate(value, words) {
   if (typeof value === 'string') return swap(value, words);
   if (Array.isArray(value)) return value.map((v) => translate(v, words));

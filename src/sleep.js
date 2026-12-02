@@ -7,7 +7,7 @@ const methods = require('./methods');
 const MAX_THOUGHTS = 60;
 const BATCH = 30;
 const MAX_CALLS = 2; // 限制每次睡眠/整理的模型调用，控制费用
-const TIDY_MIN = 12; // 永不疲劳模式下，念头至少攒到这么多才单独叫模型整理（每日深整理不限）
+const TIDY_MIN = 12; // 没开精力与困意时，念头至少攒到这么多才单独叫模型整理（每日深整理不限）
 
 const TOOL = {
   name: 'consolidate',
@@ -352,7 +352,7 @@ async function runSleep({ memory, cfg, emit, save, signal }) {
 }
 
 /**
- * 永不疲劳：不睡觉，念头攒够一批再整理；睡眠里其余的事（重新讲、总结规律、反思、回放定型）每过一天在醒着时做一次。
+ * 没开精力与困意：不睡觉，念头攒够一批再整理；睡眠里其余的事（重新讲、总结规律、反思、回放定型）每过一天在醒着时做一次。
  * 不动情绪和心境：那是睡一觉才有的。
  */
 async function runTidy({ memory, cfg, emit, save, signal, deep = false, minThoughts = TIDY_MIN }) {

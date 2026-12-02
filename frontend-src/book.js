@@ -78,7 +78,7 @@ function renderBlock(b) {
   return inline(make('p'), b.text);
 }
 
-export function createBook({ dialog, stage, prev, next, toc, indicator, onError }) {
+export function createBook({ dialog, shelf, stage, prev, next, toc, indicator, onError }) {
   const left = make('div', 'slot');
   const right = make('div', 'slot');
   const leaf = make('div', 'leaf');
@@ -94,6 +94,8 @@ export function createBook({ dialog, stage, prev, next, toc, indicator, onError 
 
   const wide = window.matchMedia('(min-width: 760px)');
   const calm = window.matchMedia('(prefers-reduced-motion: reduce)');
+  let allPieces = [];
+  let activeBook = ''; // '' = 全部藏书
   let pieces = [];
   let pages = []; // 每页一个 div，显示时克隆
   let starts = new Map(); // 篇 id → 第几页开始
@@ -102,6 +104,37 @@ export function createBook({ dialog, stage, prev, next, toc, indicator, onError 
   let tocPage = 1;
   let signature = '';
   let loaded = '';
+
+  function renderShelf() {
+    if (!shelf) return;
+    const counts = new Map();
+    for (const p of allPieces) {
+      const bk = p.book || '随笔集';
+      counts.set(bk, (counts.get(bk) || 0) + 1);
+    }
+    if (activeBook && !counts.has(activeBook)) activeBook = '';
+    const tabs = [];
+    const mkTab = (key, label, count) => {
+      const b = make('button', 'shelf-book');
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(activeBook === key));
+      b.append(make('span', 'shelf-name', label), make('small', 'shelf-ct', String(count)));
+      b.onclick = () => {
+        if (activeBook === key) return;
+        activeBook = key;
+        pieces = activeBook ? allPieces.filter((p) => (p.book || '随笔集') === activeBook) : allPieces;
+        renderShelf();
+        view = 0;
+        relayout();
+      };
+      return b;
+    };
+    tabs.push(mkTab('', '全部藏书', allPieces.length));
+    for (const [bk, ct] of counts.entries()) tabs.push(mkTab(bk, `《${bk}》`, ct));
+    shelf.replaceChildren(...tabs);
+    shelf.hidden = allPieces.length === 0;
+  }
 
   const spread = () => wide.matches;
   const lastView = () => (spread() ? Math.ceil((pages.length - 1) / 2) : pages.length - 1);
@@ -189,6 +222,7 @@ export function createBook({ dialog, stage, prev, next, toc, indicator, onError 
 
   function pieceHead(piece) {
     const head = make('header', 'note-head');
+    if (!activeBook && piece.book) head.append(make('span', 'note-book-tag', `《${piece.book}》`));
     head.append(make('h2', '', piece.title));
     if (piece.subtitle) head.append(make('p', 'note-sub', piece.subtitle));
     head.append(make('small', '', new Date(piece.at).toLocaleDateString('zh-CN', { dateStyle: 'long' })));
@@ -198,12 +232,19 @@ export function createBook({ dialog, stage, prev, next, toc, indicator, onError 
   function layout() {
     measure.style.width = spread() ? '50%' : '100%';
     const cover = make('div', 'cover');
-    cover.append(make('h2', '', '它的本子'), make('p', '', pieces.length ? `写了 ${pieces.length} 篇` : '还没写过'));
+    const bookTotal = new Set(allPieces.map((p) => p.book || '随笔集')).size;
+    const coverTitle = activeBook ? `《${activeBook}》` : '它的图书馆';
+    const coverSub = !allPieces.length
+      ? '书架还是空的，等它写下第一本书'
+      : activeBook
+        ? `收录 ${pieces.length} 篇`
+        : `藏书 ${bookTotal} 本 · 共 ${allPieces.length} 篇`;
+    cover.append(make('h2', '', coverTitle), make('p', '', coverSub));
     const bodies = pieces.map((p) => flow([{ node: pieceHead(p) }, ...parseNote(p.text)]));
     const rows = pieces.map((p, i) => {
       const row = make('button', 'toc-row');
       row.type = 'button';
-      const name = make('span', 'toc-name', p.title);
+      const name = make('span', 'toc-name', !activeBook && p.book ? `[${p.book}] ${p.title}` : p.title);
       if (p.subtitle) name.append(make('small', '', p.subtitle));
       row.append(name, make('span', 'toc-num'));
       row.dataset.toc = i;
@@ -314,7 +355,9 @@ export function createBook({ dialog, stage, prev, next, toc, indicator, onError 
       const res = await fetch('/api/notebook');
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `请求失败 ${res.status}`);
-      pieces = data.pieces;
+      allPieces = Array.isArray(data.pieces) ? data.pieces : [];
+      renderShelf();
+      pieces = activeBook ? allPieces.filter((p) => (p.book || '随笔集') === activeBook) : allPieces;
       loaded = signature;
       relayout();
     } catch (err) {

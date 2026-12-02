@@ -2,7 +2,7 @@
 // 本机版：装可选的本地部分（不装也能聊天，只是少了这几样）
 //   1. 读文件 + 按意思找记忆（pdfjs、bge-small-zh，约 24MB）：没有时 PDF 读不了、找记忆退回按字面找
 //   2. 本机看图（PP-OCRv4 读字 + Florence-2 看画面，约 290MB）：没有时用「API 设置」里的看图模型
-//   3. 声音：本地念字引擎 sherpa-onnx（约 25MB，声音模型以后在设置里挑、她自己下）+ Edge 在线声音（Python 的 edge-tts）
+//   3. 声音：本地念字引擎 sherpa-onnx（约 25MB，声音模型以后在设置里挑、它自己下）+ Edge 在线声音（Python 的 edge-tts）
 // 用法：node setup.js                     全装
 //       node setup.js --no-vision --no-voice  按需跳过
 // 下载的文件都核对 SHA-256。国内网络慢：HF_ENDPOINT=https://hf-mirror.com 换模型镜像，GITHUB_MIRROR=https://你的镜像/ 加在 GitHub 下载地址前面
@@ -19,10 +19,12 @@ const HF = (process.env.HF_ENDPOINT || 'https://huggingface.co').replace(/\/+$/,
 const GH = process.env.GITHUB_MIRROR || '';
 const VISION = !process.argv.includes('--no-vision');
 const VOICE = !process.argv.includes('--no-voice');
+const HEAR = !process.argv.includes('--no-hear');
 
 const EMBED_DIR = path.join(ROOT, 'tools', 'embed', 'models');
 const VISION_DIR = path.join(ROOT, 'tools', 'vision', 'models');
 const SHERPA_DIR = path.join(ROOT, 'tools', 'sherpa-onnx');
+const HEAR_DIR = path.join(ROOT, 'tools', 'hear', 'models');
 
 // [下载地址, 存到哪, sha256（小的配置文件不核对）]
 const hf = (repo, remote, dir, local, hash) => [`${HF}/${repo}/resolve/main/${remote}`, path.join(dir, local), hash];
@@ -45,6 +47,16 @@ if (VISION) {
   );
 }
 
+// 听写：SenseVoice-Small（int8，约 240MB）+ Silero VAD
+if (HEAR) {
+  const SV = 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17';
+  MODELS.push(
+    hf(SV, 'model.int8.onnx', HEAR_DIR, 'sense-voice/model.int8.onnx', 'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51'),
+    hf(SV, 'tokens.txt', HEAR_DIR, 'sense-voice/tokens.txt', 'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc'),
+    [`${GH}https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx`, path.join(HEAR_DIR, 'silero_vad.onnx'), '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6'],
+  );
+}
+
 // sherpa-onnx 官方发布的程序（只要念字的那部分）
 const SHERPA_VERSION = '2.0.1';
 const SHERPA = {
@@ -57,7 +69,7 @@ const TAR = process.platform === 'win32' ? 'C:\\Windows\\System32\\tar.exe' : 't
 
 function npmCi(dir) {
   console.log(`\n→ 安装依赖：${path.relative(ROOT, dir)}`);
-  // 已经按同一份锁文件装好了就不重装（重装会先删掉，正在运行的她用着的文件删不掉）
+  // 已经按同一份锁文件装好了就不重装（重装会先删掉，正在运行的它用着的文件删不掉）
   const lock = path.join(dir, 'package-lock.json');
   const installed = path.join(dir, 'node_modules', '.package-lock.json');
   if (fs.existsSync(installed) && !process.argv.includes('--reinstall')) {
@@ -119,7 +131,7 @@ async function installEngine() {
     } else {
       for (const d of ['bin', 'lib']) if (fs.existsSync(path.join(unpacked, d))) fs.cpSync(path.join(unpacked, d), path.join(SHERPA_DIR, d), { recursive: true });
     }
-    console.log('  装好了。声音模型在页面「设置 → 声音」里挑，她自己下载。');
+    console.log('  装好了。声音模型在页面「设置 → 声音」里挑，它自己下载。');
   } finally { fs.rmSync(work, { recursive: true, force: true }); }
 }
 
@@ -139,6 +151,7 @@ function installEdge() {
 (async () => {
   npmCi(path.join(ROOT, 'tools', 'embed'));
   npmCi(path.join(ROOT, 'tools', 'files'));
+  if (HEAR) npmCi(path.join(ROOT, 'tools', 'hear'));
   console.log(`\n→ 下载模型（来源 ${HF}）`);
   for (const f of MODELS) await download(f);
   if (VOICE) { await installEngine(); installEdge(); }

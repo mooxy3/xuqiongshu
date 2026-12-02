@@ -1,4 +1,4 @@
-// 定时：她答应用户“明早八点提醒你”“每天帮你看看新闻”，就定一件事，到点了服务器叫她起来去做，做完主动告诉用户。
+// 定时：它答应用户“明早八点提醒你”“每天帮你看看新闻”，就定一件事，到点了服务器叫它起来去做，做完主动告诉用户。
 // 时间都按用户那边的钟（zone.js），不按服务器的。
 'use strict';
 
@@ -140,7 +140,7 @@ function createSchedule({ items = [], saved = () => {}, now = () => Date.now() }
     if (due.length) { list.sort((a, b) => a.at - b.at); persist(); }
     return due;
   }
-  /** 推迟一会儿（她正忙） */
+  /** 推迟一会儿（它正忙） */
   function delay(id, ms) {
     const x = list.find((y) => y.id === id);
     if (x) { x.at = now() + ms; persist(); }

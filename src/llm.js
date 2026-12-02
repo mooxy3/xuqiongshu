@@ -100,13 +100,24 @@ function withState(cfg, messages, state) {
 }
 
 /** 调一步模型。assistant 消息原样保留进历史（思考内容、签名等都不能改动）。 */
-let world = null; // 发给模型前，把内部说法换成她的说法（server 接上）
+let world = null; // 发给模型前，把内部说法换成它的说法（server 接上）
 const setWorld = (fn) => { world = fn; };
-async function complete({ cfg, system, messages, tools = [], signal, purpose = 'other' }) {
+/**
+ * 调一次模型。回来的工具调用只认这一轮真给了它的工具：名单外的（模型编的、接口被人改过返回的）标上 notOffered，
+ * 执行那边一律不跑、回一句“没有这个工具”（调用和结果要一一对上，所以不能直接扔掉）。
+ */
+async function complete(args) {
+  const res = await completeRaw(args);
+  const offered = new Set((args.tools || []).map((t) => t.name));
+  for (const call of res.calls || []) if (!offered.has(call.name)) call.notOffered = true;
+  return res;
+}
+
+async function completeRaw({ cfg, system, messages, tools = [], signal, purpose = 'other' }) {
   if (world) ({ system, messages, tools } = world({ system, messages, tools }));
   if (cfg.format === 'anthropic') {
     const body = { model: cfg.model, max_tokens: 16000, system, messages };
-    if (isDeepSeek(cfg)) body.reasoning = { effort: cfg.think ? 'high' : 'none' };
+    if (isDeepSeek(cfg)) body.reasoning = { effort: cfg.think === 'medium' ? 'medium' : cfg.think ? 'high' : 'none' };
     if (tools.length) {
       body.tools = tools.map((t) => ({ name: t.name, description: t.description, input_schema: t.parameters }));
     }
@@ -128,7 +139,9 @@ async function complete({ cfg, system, messages, tools = [], signal, purpose = '
   noteUsage(purpose, cfg, data.usage);
   const message = data.choices && data.choices[0] && data.choices[0].message;
   if (!message) throw new Error(`模型接口响应缺少 choices：${redact(JSON.stringify(data), cfg.apiKey).slice(0, 200)}`);
-  const leaked = !(message.tool_calls || []).length && tools.length ? leakedCalls(message.content) : null;
+  // 正文里写的工具调用只认这一轮真给了它的工具（白名单）；别的名字一律不当真，标记照样从正文里拿掉
+  const leaked = !(message.tool_calls || []).length && tools.length ? leakedCalls(message.content, tools.map((t) => t.name)) : null;
+  if (leaked && !leaked.calls.length) return { text: leaked.text, calls: [], assistant: { ...message, content: leaked.text } };
   if (leaked) {
     // 模型把要用的工具写成了正文里的标记：当成真的工具调用，正文里不留这些标记
     const toolCalls = leaked.calls.map((c, i) => ({ id: `leak_${Date.now().toString(36)}_${i}`, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args) } }));
@@ -150,7 +163,11 @@ async function complete({ cfg, system, messages, tools = [], signal, purpose = '
 // string="true" 的值原样当字符串，其余按 JSON 解析（解析不了就当字符串）。没有这种标记就返回 null
 const DSML = '<[|｜]+\\s*DSML\\s*[|｜]+\\s*';
 const DSML_END = '<\\/[|｜]+\\s*DSML\\s*[|｜]+\\s*';
-function leakedCalls(content) {
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+/** allowed：这一轮给了它的工具名；给了就只留名单里的调用（不在名单里的丢掉，丢掉的记在 dropped） */
+function leakedCalls(content, allowed = null) {
+  const only = allowed ? new Set(allowed) : null;
+  const dropped = [];
   const text = String(content || '');
   const block = new RegExp(`${DSML}(?:function_)?calls\\s*>([\\s\\S]*?)(?:${DSML_END}(?:function_)?calls\\s*>|$)`, 'g');
   const calls = [];
@@ -159,14 +176,17 @@ function leakedCalls(content) {
       const args = {};
       for (const p of inv[2].matchAll(new RegExp(`${DSML}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?\\s*>([\\s\\S]*?)${DSML_END}parameter\\s*>`, 'g'))) {
         const raw = p[3].trim();
+        if (UNSAFE_KEYS.has(p[1])) continue;
         if (p[2] === 'true') args[p[1]] = raw;
         else { try { args[p[1]] = JSON.parse(raw); } catch { args[p[1]] = raw; } }
       }
+      if (only && !only.has(inv[1])) { dropped.push(inv[1]); continue; }
       calls.push({ name: inv[1], args });
     }
   }
-  if (!calls.length) return null;
-  return { calls, text: text.replace(block, '').trim() };
+  if (!calls.length && !dropped.length) return null;
+  if (dropped.length) console.warn(`[工具] 模型在正文里写了这一轮没给它的工具，没当真：${[...new Set(dropped)].join('、').slice(0, 200)}`);
+  return { calls, text: text.replace(block, '').trim(), ...(dropped.length ? { dropped } : {}) };
 }
 
 /**

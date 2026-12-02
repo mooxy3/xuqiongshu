@@ -3,6 +3,7 @@
 
 const dns = require('dns').promises;
 const net = require('net');
+const { blockedAddress } = require('./ip-guard');
 
 const TIMEOUT_MS = 15000;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -18,14 +19,11 @@ const NOT_CONTENT = /\.svg(\?|$)|sprite|spacer|blank|pixel|favicon|logo|avatar|i
 const HEADERS = { 'user-agent': 'GrowingMemory/1.0', accept: 'text/html,text/plain,application/json;q=0.9,*/*;q=0.5', 'accept-language': 'zh-CN,zh;q=0.9,en;q=0.8' };
 const TEXT_TYPES = /text\/|json|xml/;
 
+// 本机、内网、保留地址（判断在 ip-guard.js）：IPv6 里藏着的 IPv4（::ffff:7f00:1 这种 URL 会规范成的写法、
+// NAT64、6to4、老的兼容写法）都认得出来；原来只认点分写法，[::ffff:127.0.0.1] 会被当成公网地址放过去
 function isPrivateAddress(address) {
-  const ip = address.toLowerCase().replace(/^::ffff:/, '');
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
-  }
-  return ip === '::' || ip === '::1' || /^f[cd]/.test(ip) || /^fe[89ab]/.test(ip) || /^ff/.test(ip);
+  const ip = String(address || '').toLowerCase();
+  return blockedAddress(ip) || net.isIP(ip.replace(/^\[|\]$/g, '').split('%')[0]) === 0; // 不是 IP 的一律当不能去
 }
 
 /** 每一跳都检查，防止跳转到本机服务（那里存着 API Key）或内网设备。 */
